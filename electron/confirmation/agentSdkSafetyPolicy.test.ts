@@ -11,7 +11,7 @@ import { ReadConfirmationRegistry } from './readConfirmationRegistry'
 import { finalizeReadConfirmation } from './readConfirmationFlow'
 import { readInputDigest } from './readExecutionPermit'
 import { validateWriteExecutionPermit } from './writeExecutionPermit'
-import { createAgentSdkRecheckPort, createAgentSdkSafetyPolicy, createAgentSdkStructuralPermitHandoff, createSafetyPolicyFromRecheck, markAgentSdkSafetyDecisionConfirmed } from './agentSdkSafetyPolicy'
+import { createAgentSdkSafetyPolicy, createAgentSdkStructuralPermitHandoff, markAgentSdkSafetyDecisionConfirmed } from './agentSdkSafetyPolicy'
 import { createWeChatOutboundRegisteredTools } from '../tools/wechatOutboundRegisteredTools'
 import { createRegisteredAgentTurnTools } from '../tools/registeredAgentTurnTools'
 import { TypedToolRegistry } from '../tools/plannedToolRegistry'
@@ -666,47 +666,6 @@ describe('createAgentSdkSafetyPolicy', () => {
 
     await expect(evaluation).resolves.toEqual({ kind: 'deny', reasonCode: 'POLICY_DENY' })
     expect(evaluateGate).not.toHaveBeenCalled()
-  })
-
-  it('evaluates a fresh host recheck once and shares the same authorization projection with the SDK', async () => {
-    const evaluate = vi.fn(async () => result({ type: 'require-confirm', ruleId: 'human', answerer: 'user', riskLevel: 'medium', facts, memoryTiers: [], timeoutMs: 1000 }))
-    const recheckPort = createAgentSdkRecheckPort({
-      initialRuleId: 'human', initialFacts: facts, previouslyConfirmed: true,
-      resolveAuthorizationVersion: () => 'policy-v7', isRevoked: () => false, evaluate
-    })
-    await expect(recheckPort.recheck()).resolves.toMatchObject({
-      allowed: true, authorizationVersion: 'policy-v7', targetVersion: 'human:require-confirm'
-    })
-    await expect(recheckPort.safetyPolicy.evaluate(binding)).resolves.toEqual({ kind: 'allow', authorizationVersion: 'policy-v7' })
-    await expect(recheckPort.safetyPolicy.evaluate(binding)).resolves.toMatchObject({ kind: 'deny', reasonCode: 'POLICY_DENY' })
-    expect(evaluate).toHaveBeenCalledOnce()
-    const changedFacts = { ...facts, summary: { text: 'changed facts' } }
-    const changed = createAgentSdkRecheckPort({
-      initialRuleId: 'human', initialFacts: facts, previouslyConfirmed: true,
-      resolveAuthorizationVersion: () => 'policy-v7', isRevoked: () => false,
-      evaluate: async () => ({ ...result({ type: 'require-confirm', ruleId: 'human', answerer: 'user', riskLevel: 'medium', facts, memoryTiers: [], timeoutMs: 1000 }), facts: changedFacts })
-    })
-    await expect(changed.recheck()).resolves.toMatchObject({ allowed: false })
-    const changedRule = createAgentSdkRecheckPort({
-      initialRuleId: 'human', initialFacts: facts, previouslyConfirmed: true,
-      resolveAuthorizationVersion: () => 'policy-v8', isRevoked: () => false,
-      evaluate: async () => result({ type: 'require-confirm', ruleId: 'new-confirmation', answerer: 'user', riskLevel: 'high', facts, memoryTiers: [], timeoutMs: 1000 })
-    })
-    await expect(changedRule.recheck()).resolves.toMatchObject({ allowed: false, authorizationVersion: 'policy-v8' })
-    const revoked = createAgentSdkRecheckPort({
-      initialRuleId: 'human', initialFacts: facts, previouslyConfirmed: true,
-      resolveAuthorizationVersion: () => 'policy-v7', isRevoked: () => true,
-      evaluate: async () => result({ type: 'auto-allow', ruleId: 'auto', reason: 'would allow absent revocation' })
-    })
-    await expect(revoked.recheck()).resolves.toMatchObject({ allowed: false })
-  })
-  it('projects the single host recheck into the SDK authorization decision and fails closed when absent', async () => {
-    const resolve = vi.fn(async () => ({ allowed: true, authorizationVersion: 'latest-rule' }))
-    const policy = createSafetyPolicyFromRecheck(resolve)
-    await expect(policy.evaluate(binding)).resolves.toEqual({ kind: 'allow', authorizationVersion: 'latest-rule' })
-    expect(resolve).toHaveBeenCalledOnce()
-    await expect(createSafetyPolicyFromRecheck(async () => undefined).evaluate(binding)).resolves.toEqual({ kind: 'deny', reasonCode: 'POLICY_DENY' })
-    await expect(createSafetyPolicyFromRecheck(async () => { throw new Error('missing') }).evaluate(binding)).resolves.toEqual({ kind: 'deny', reasonCode: 'MISSING_MATERIAL' })
   })
   it('recheck 对比本次 initial facts，且 permit 版本绑定 prepared authorizationVersion', async () => {
     const gate = vi.fn(async () => result({ type: 'auto-allow', ruleId: 'same-rule', reason: 'ok' }))

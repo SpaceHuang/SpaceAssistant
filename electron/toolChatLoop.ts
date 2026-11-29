@@ -92,9 +92,6 @@ import {
   effectiveMaxTokensForBuiltinToolLoop,
   TOOL_LOOP_MAX_TOKENS_WITH_BUILTIN_TOOLS_MIN
 } from '../src/shared/llm/toolLoopMaxTokens'
-import {
-  releaseAllWritePathsForSession
-} from './toolWriteConflict'
 import { computeDeferredPlan, computeEffectiveToolsWithExposureApproval } from './effectiveTools'
 import { requestImExposureApproval } from './remote/imIngressApprovalPrompt'
 import { requireAutomationShellWorkingDirectory } from './toolsConfigRuntime'
@@ -126,7 +123,6 @@ export function getFileStateCacheForSession(sessionId: string): FileStateCache {
 
 export function clearSessionToolResources(sessionId: string): void {
   fileCaches.delete(sessionId)
-  releaseAllWritePathsForSession(sessionId)
   clearBrowserSessionTrust(sessionId)
   clearBrowserSessionActTrust(sessionId)
   try {

@@ -17,7 +17,6 @@ import { initTurnProjectionBridge, reconcileRendererRunningSessions } from './se
 import { initTurnDisplayBridge } from './services/turnDisplayStore'
 import { turnDisplayReconciliation } from './services/turnDisplayReconciliation'
 import { initRemoteSessionSwitchBridge } from './services/remoteSessionSwitchService'
-import { initConfirmStores } from './services/confirmStoresInit'
 import { NotificationNavigationStartup } from './services/notificationNavigationStartup'
 import { initToolExposure } from './services/toolExposureService'
 import { createLazySessionListPane } from './components/SessionList/lazySessionListPane'
@@ -208,7 +207,6 @@ function AppShellInner() {
     siderKey === 'sessions' ? t('activity.sessions') : siderKey === 'wiki' ? t('activity.wiki') : t('activity.search')
 
   useEffect(() => {
-    initConfirmStores()
     const notificationNavigationStartup = new NotificationNavigationStartup()
     const offToolExposure = initToolExposure()
     void measureStartupRequest('renderer.session-list', () => window.api.sessionList())

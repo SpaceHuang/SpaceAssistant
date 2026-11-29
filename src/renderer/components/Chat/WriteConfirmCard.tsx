@@ -5,7 +5,7 @@ import { ConfirmCardCollapsible } from './ConfirmCardCollapsible'
 import { ConfirmCardDecision } from './ConfirmCardDecision'
 import { MemoryTierSelect } from './MemoryTierSelect'
 import { pathBasename } from './toolCallDisplay'
-import { buildUnifiedDiffLines, diffLineStats, type DiffLine } from './writeConfirmDiff'
+import { buildUnifiedDiffLines, diffLineStats, type DiffLine } from '../../../shared/writeDiffStats'
 import { useTypedTranslation } from '../../i18n/useTypedTranslation'
 
 type Props = {

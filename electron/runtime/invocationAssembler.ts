@@ -10,7 +10,7 @@ import type { AgentHostPorts } from '../../packages/agent-sdk/src/invocation'
 import { withDynamicToolsObserver, type DynamicModelTool } from './dynamicToolRequest'
 import { AGENT_ADDITIONAL_CONTEXT_KEYS } from '../../src/shared/agent/invocation'
 import type { FloatingNotificationManager } from '../floatingNotificationManager'
-import { readPolicyPackages, resolveEffectivePolicyRulesWithOrigin } from '../confirmation/policyRulesRuntime'
+import { readCurrentPolicyBinding, resolveLanePolicyAuthorization } from '../confirmation/policyRulesRuntime'
 import { intersectPolicyRulesWithFloor } from '../../src/shared/policy/policyFloor'
 import { SqliteDecisionCache } from '../confirmation/sqliteDecisionCache'
 import { touchTrustedCommand } from '../shell/shellCommandTrust'
@@ -554,14 +554,6 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
   // ===== P2（B1）：门控端口材料装配期解析 =====
   // lane 推导与 Core 外壳同一规则（显式 lane → remoteContext 推导 → desktop）
   // P3：带来源解析 + 嵌套交集（floor 上界由调用方声明；放行集合只收窄）
-  const withOrigin = db
-    ? resolveEffectivePolicyRulesWithOrigin(db, materialsLane)
-    : { rules: DEFAULT_POLICY_RULES as import('../../src/shared/confirmation/types').PolicyRule[], origins: {} as Record<string, { source: 'builtin' | 'package' | 'user-override' | 'migration' }>, disabledRuleIds: [] }
-  const initialPolicyRuleFloor = materials.resolvePolicyRuleFloor?.() ?? materials.policyRuleFloor
-  const effectiveRules = initialPolicyRuleFloor
-    ? intersectPolicyRulesWithFloor(withOrigin.rules, initialPolicyRuleFloor)
-    : withOrigin.rules
-  // 档位来源：显式声明（无库宿主 / 测试收紧）优先；有库宿主读实际配置；否则 standard
   const explicitLanePackage = (materials as { policyLanePackage?: import('../../src/shared/policy/policyPackages').PolicyPackage })
     .policyLanePackage
   const currentImPolicyBinding = () => {
@@ -573,47 +565,31 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
       return { invalid: true as const }
     }
   }
-  const currentPolicyBinding = (): { domain: 'desktop' | 'im'; policyBehaviorVersion: string; revision: number; epoch: number } | undefined => {
-    if (!db) return undefined
-    if (materialsLane === 'automation') return undefined
-    const domain: 'desktop' | 'im' = materialsLane === 'wechat' || materialsLane === 'feishu' ? 'im' : 'desktop'
-    try {
-      const snapshot = readPolicyBehaviorSnapshot(getDbConnection(db), domain, {
-        supportedBehaviorVersions: domain === 'im' ? ['im-v1.6', 'im-standard-v2'] : ['desktop-v1']
-      })
-      const epochRow = getDbConnection(db).prepare('SELECT epoch FROM policy_authorization_epochs WHERE domain=?').get(domain) as { epoch: number } | undefined
-      if (!epochRow || !Number.isSafeInteger(epochRow.epoch)) return undefined
-      return { domain, policyBehaviorVersion: snapshot.policyBehaviorVersion, revision: snapshot.revision, epoch: epochRow.epoch }
-    } catch { return undefined }
-  }
-  const resolveLanePackage = () => {
-    const legacyPackage = db ? readPolicyPackages(db)[materialsLane] ?? 'standard' : 'standard'
-    if (materialsLane !== 'wechat' && materialsLane !== 'feishu') return legacyPackage
-    const binding = currentImPolicyBinding()
-    if (binding && !('invalid' in binding) && binding.policyBehaviorVersion === 'im-standard-v2') {
-      return isPolicyPackage(binding.snapshot.selectedPackage) ? binding.snapshot.selectedPackage : 'standard'
-    }
-    return legacyPackage
-  }
-  const lanePackage = explicitLanePackage ?? resolveLanePackage()
+  const currentPolicyBinding = () => db ? readCurrentPolicyBinding(db, materialsLane) : undefined
   const resolveCurrentAuthorization = () => {
-    const currentOrigin = db
-      ? resolveEffectivePolicyRulesWithOrigin(db, materialsLane)
-      : { rules: DEFAULT_POLICY_RULES as import('../../src/shared/confirmation/types').PolicyRule[], origins: {} as Record<string, { source: 'builtin' | 'package' | 'user-override' | 'migration' }>, disabledRuleIds: [] }
+    if (db) {
+      return resolveLanePolicyAuthorization(db, materialsLane, {
+        parentFloor: materials.resolvePolicyRuleFloor?.() ?? materials.policyRuleFloor,
+        explicitLanePackage
+      })
+    }
     const currentParentFloor = materials.resolvePolicyRuleFloor?.() ?? materials.policyRuleFloor
     const currentRules = currentParentFloor
-      ? intersectPolicyRulesWithFloor(currentOrigin.rules, currentParentFloor)
-      : currentOrigin.rules
-    const currentLanePackage = explicitLanePackage ?? resolveLanePackage()
+      ? intersectPolicyRulesWithFloor(DEFAULT_POLICY_RULES, currentParentFloor)
+      : DEFAULT_POLICY_RULES
+    const currentLanePackage = explicitLanePackage ?? 'standard'
+    const currentOrigins = {} as Record<string, { source: 'builtin' | 'package' | 'user-override' | 'migration' }>
     const version = createHash('sha256').update(JSON.stringify({
       effectiveRules: currentRules,
       lanePackage: currentLanePackage,
-      policyOrigins: currentOrigin.origins,
-      policyBinding: currentPolicyBinding()
+      policyOrigins: currentOrigins,
+      policyBinding: undefined
     })).digest('hex')
-    return { effectiveRules: currentRules, lanePackage: currentLanePackage, policyOrigins: currentOrigin.origins, disabledRuleIds: currentOrigin.disabledRuleIds, authorizationVersion: version }
+    return { effectiveRules: currentRules, lanePackage: currentLanePackage, policyOrigins: currentOrigins, disabledRuleIds: [] as string[], authorizationVersion: version }
   }
   const currentAuthorization = resolveCurrentAuthorization()
+  const effectiveRules = currentAuthorization.effectiveRules
+  const lanePackage = currentAuthorization.lanePackage
   let authorizationVersion = currentAuthorization.authorizationVersion
   const policy = db
     ? {
@@ -624,7 +600,7 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
         resolveCurrentAuthorization,
         decisionCache: new SqliteDecisionCache(getDbConnection(db)),
         shellPrecheck: { touchTrustedCommand: (command: string) => touchTrustedCommand(db, command) },
-        policyOrigins: withOrigin.origins
+        policyOrigins: currentAuthorization.policyOrigins
       }
       : {
         // 无库宿主（内存端口 / 测试）：显式默认材料 + 留痕——不是门控侧静默回退

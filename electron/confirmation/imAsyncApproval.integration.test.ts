@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+﻿import { describe, expect, it, vi } from 'vitest'
 import type { ApprovalInvocationResult, ConfirmRequest } from '../../src/shared/confirmation/types'
 import { createMemoryAppDb } from '../database/testHelpers'
 import { AgentChannel } from './agentChannel'
@@ -6,7 +6,7 @@ import { resolveConfirmChannel } from './channels'
 import { createPersistentDeferredTodoAdmission } from './deferredTodoAdmission'
 import { createDeferredApprovalAdapter } from './deferredApprovalAdapter'
 import { ImChannel } from './imChannel'
-import { createImChannelForTest } from './imChannelTestUtils'
+import { createImChannelForTest } from '../testSupport/imChannelTestUtils'
 
 const request: ConfirmRequest = {
   facts: { toolName: 'write_file', actionClass: 'write', baseRiskLevel: 'medium', signals: [], summary: { text: 'write a file' } },

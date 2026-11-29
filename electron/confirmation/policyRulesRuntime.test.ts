@@ -327,4 +327,18 @@ describe('policyRulesRuntime：P1 desktop「自动」生效与 lane 收敛', () 
     const rules = loadEffectivePolicyRules(d, 'desktop')
     expect(rules.find((r) => r.id === 'mcp-tool-ask')?.action).toBe('auto-evaluator')
   })
+
+  it('loadEffectivePolicyRules 与 resolveEffectivePolicyRulesWithOrigin 保持桌面自定义覆盖标记完全一致', () => {
+    const d = db()
+    commitDesktopPolicySnapshot(getDbConnection(d), {
+      policyBehaviorVersion: 'desktop-v1',
+      snapshot: { selectedPackage: 'custom', ruleOverrides: { 'mcp-tool-ask': 'deny' }, legacyDesktopPolicyDataMigrated: true },
+      updatedAt: 1,
+      eventId: 'desktop-snapshot-parity'
+    })
+    const withOrigin = resolveEffectivePolicyRulesWithOrigin(d, 'desktop').rules
+    const loaded = loadEffectivePolicyRules(d, 'desktop')
+    expect(loaded).toEqual(withOrigin)
+    expect(loaded.find((r) => r.id === 'mcp-tool-ask')?.userOverride).toBe(true)
+  })
 })

@@ -1,27 +1,8 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import type { DeferredApprovalResult } from '../../src/shared/confirmation/deferredApprovalResult'
 import { createDeferredApprovalAdapter } from './deferredApprovalAdapter'
-import { deferredApprovalCachePolicy } from './deferredApprovalCachePolicy'
 
 describe('deferred approval cache policy', () => {
-  it('never grants long-term cache writes to ordinary todo outcomes', () => {
-    const write = vi.fn()
-    for (const input of [
-      { lane: 'wechat', verdict: 'approve', actionClass: 'write' },
-      { lane: 'feishu', verdict: 'deny', actionClass: 'write' },
-      { lane: 'wechat', verdict: 'approve', actionClass: 'outbound' },
-      { lane: 'desktop', verdict: 'approve', actionClass: 'write' },
-      { lane: 'automation', verdict: 'approve', actionClass: 'execute' },
-      { lane: 'feishu', verdict: 'locked', actionClass: 'write' },
-      { lane: 'feishu', verdict: 'critical', actionClass: 'write' }
-    ] as const) {
-      const decision = deferredApprovalCachePolicy(input)
-      expect(decision).toEqual({ allowed: false, reason: 'deferred-approval-never-writes-memory' })
-      if (decision.allowed) write()
-    }
-    expect(write).not.toHaveBeenCalled()
-  })
-
   it('deferred result contract carries no cache key or remembered decision', () => {
     expectTypeOf<DeferredApprovalResult>().not.toHaveProperty('memory')
     const result: DeferredApprovalResult = { kind: 'deferred', todoId: 'todo-no-memory', cause: 'human-required',

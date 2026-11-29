@@ -892,8 +892,15 @@ describe('evaluateToolCallGate 诊断契约（R2）', () => {
 describe('Wiki schema change confirmation policy', () => {
   it('hard-denies automation page writes instead of sending them to the approval agent', async () => {
     for (const toolName of ['memory.wiki_save_page', 'memory.wiki_move_page']) {
-      const result = await evaluateToolCallGate(base({ lane: 'automation', toolName, toolInput: {} }))
+      const auditEvents: Array<Record<string, unknown>> = []
+      const result = await evaluateToolCallGate(base({
+        lane: 'automation',
+        toolName,
+        toolInput: {},
+        audit: { record: (e) => auditEvents.push(e as unknown as Record<string, unknown>) }
+      }))
       expect(result.decision).toMatchObject({ type: 'deny', ruleId: 'wiki-page-write-automation-deny' })
+      expect(auditEvents.find((e) => e.event === 'policy.decision')?.policyDomain).toBe('automation')
     }
   })
 

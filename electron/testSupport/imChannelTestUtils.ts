@@ -1,5 +1,5 @@
-import { ImChannel, type ImChannelDeps, type PromptPreflightFailure } from './imChannel'
-import type { PromptSendResult } from './promptSend'
+﻿import { ImChannel, type ImChannelDeps, type PromptPreflightFailure } from '../confirmation/imChannel'
+import type { PromptSendResult } from '../confirmation/promptSend'
 
 /** Keeps legacy synchronous unit fixtures concise while still exercising bound replies. */
 export function createImChannelForTest(deps: ImChannelDeps): ImChannel {

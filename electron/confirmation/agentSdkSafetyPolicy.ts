@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import type { SafetyDenyReason, SafetyPolicyPort } from '../../packages/agent-sdk/src/safetyGate'
 import type { CapabilityLookup } from '../../packages/agent-sdk/src/capability'
 import type { PermitBinding } from '../../packages/agent-sdk/src/safetyPermit'
-import { isSafetyRecheckAllowed } from './safetyRecheck'
 import { buildToolCallGateArgs, evaluateToolCallGate, type ToolCallGateArgs, type ToolCallGateResult } from './toolCallGate'
 import { finalizeAgentReadReview, finalizeReadConfirmation, registerReadReapproval } from './readConfirmationFlow'
 import { buildWriteExecutionPermit } from './writeExecutionPermit'
@@ -419,74 +418,4 @@ export function markAgentSdkSafetyDecisionConfirmed(policy: SafetyPolicyPort, ca
 function authorizedCapabilityId(capability: CapabilityLookup): string {
   if (capability.state !== 'known-authorized') throw new Error('capability must be authorized before gate evaluation')
   return capability.id
-}
-
-/** Projects one already-computed host recheck into the SDK permit decision without evaluating host policy twice. */
-export function createSafetyPolicyFromRecheck(resolve: () => Promise<{
-  allowed: boolean
-  authorizationVersion: string
-} | undefined> | undefined): SafetyPolicyPort {
-  return {
-    async evaluate() {
-      try {
-        const decision = await resolve()
-        if (!decision?.allowed || !decision.authorizationVersion.trim()) return { kind: 'deny', reasonCode: 'POLICY_DENY' }
-        return { kind: 'allow', authorizationVersion: decision.authorizationVersion }
-      } catch {
-        return { kind: 'deny', reasonCode: 'MISSING_MATERIAL' }
-      }
-    }
-  }
-}
-
-/** Couples one fresh host gate evaluation to both coordinator dispatch and the SDK SafetyPolicy. */
-export function createAgentSdkRecheckPort(input: {
-  initialRuleId: string
-  initialFacts: unknown
-  previouslyConfirmed: boolean
-  resolveAuthorizationVersion(): string | undefined
-  isRevoked(): boolean
-  evaluate(): Promise<ToolCallGateResult>
-}): {
-  recheck(): Promise<{ allowed: boolean; authorizationVersion: string; targetVersion: string; factsHash: string }>
-  safetyPolicy: SafetyPolicyPort
-} {
-  const initialFactsHash = createHash('sha256').update(JSON.stringify(input.initialFacts)).digest('hex')
-  const initialAuthorizationEpoch = input.resolveAuthorizationVersion()
-  let latest: { allowed: boolean; authorizationVersion: string; targetVersion: string; factsHash: string } | undefined
-  return {
-    async recheck() {
-      latest = undefined
-      const result = await input.evaluate()
-      const factsHash = createHash('sha256').update(JSON.stringify(result.facts)).digest('hex')
-      latest = {
-        allowed: isSafetyRecheckAllowed({
-          initialRuleId: input.initialRuleId,
-          initialFactsHash,
-          latestDecision: result.decision,
-          latestFactsHash: factsHash,
-          previouslyConfirmed: input.previouslyConfirmed,
-          latestLocked: result.decision.type === 'deny',
-          latestRiskLevel: result.decision.type === 'require-confirm' ? result.decision.riskLevel : undefined,
-          initialCallHash: initialFactsHash,
-          latestCallHash: factsHash,
-          initialAuthorizationEpoch,
-          latestAuthorizationEpoch: input.resolveAuthorizationVersion(),
-          initialEnvironmentHash: initialFactsHash,
-          latestEnvironmentHash: factsHash,
-          initialEgressHash: initialFactsHash,
-          latestEgressHash: factsHash
-        }) && !input.isRevoked(),
-        authorizationVersion: input.resolveAuthorizationVersion() ?? result.decision.ruleId,
-        targetVersion: `${result.decision.ruleId}:${result.decision.type}`,
-        factsHash
-      }
-      return latest
-    },
-    safetyPolicy: createSafetyPolicyFromRecheck(async () => {
-      const projection = latest
-      latest = undefined
-      return projection
-    })
-  }
 }

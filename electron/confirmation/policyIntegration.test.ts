@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { decide } from '../../src/shared/policy/policyEngine'
 import { DEFAULT_POLICY_RULES } from '../../src/shared/policy/defaultRules'
-import type { EnvFacts, ExecutionContext, PolicyEngineDeps } from '../../src/shared/confirmation/types'
-import { LegacyExemptionAdapter } from './decisionCache'
+import type { DecisionCacheView, EnvFacts, ExecutionContext, PolicyEngineDeps } from '../../src/shared/confirmation/types'
 import { runExtractors } from './extractors/runExtractors'
+import { normalizeShellSignature } from './extractors/commandSequenceExtractor'
 
 const env: EnvFacts = { os: 'win32', workDir: 'C:\\work', sensitivePaths: [] }
 const shellDescriptor = {
@@ -15,8 +15,18 @@ const shellDescriptor = {
 const desktop: ExecutionContext = { lane: 'desktop', origin: { kind: 'direct-owner' }, sessionId: 's1' }
 
 function deps(trusted: string[]): PolicyEngineDeps {
+  const cache: DecisionCacheView = {
+    lookup(key, lane) {
+      if (lane === 'automation') return null
+      if (key.kind === 'shell-command' && key.level === 'exact' && key.verb) {
+        const matched = trusted.some((c) => normalizeShellSignature(c) === key.verb)
+        if (matched) return { key, decision: 'allow', scope: 'persistent', createdAt: 0, lastMatchedAt: 0, hitCount: 0 }
+      }
+      return null
+    }
+  }
   return {
-    cache: new LegacyExemptionAdapter({ shellTrustedCommands: trusted }),
+    cache,
     config: {},
     migrationComplete: false
   }

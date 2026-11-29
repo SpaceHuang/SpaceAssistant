@@ -76,7 +76,7 @@ import { BUILTIN_TOOL_DEFINITIONS } from '../../src/shared/builtinToolDefinition
 import { buildSnapshotFromDb } from '../mcp/mcpToolRegistry'
 import { listProfiles } from '../mcp/mcpConfigStore'
 import { readShellConfigFromDb } from '../shell/shellConfigDb'
-import { loadEffectivePolicyRules, readPolicyPackages, resolveEffectivePolicyRulesWithOrigin } from '../confirmation/policyRulesRuntime'
+import { resolveLanePolicyAuthorization } from '../confirmation/policyRulesRuntime'
 import { isActiveTurnAdmissionBlocked, isSessionContextCompactionLocked, isSessionTurnAdmissionBlocked, onSessionContextCompactionRelease, withSessionTurnAdmission } from '../sessionCompactionLock'
 import type { ContinuationIntentAcceptance, ContinuationSourceRef, PreparedChatBodyView } from '../sessionStorage/public/model'
 import { WIKI_VOCABULARY_PREFIX } from '../../src/shared/wikiConstants'
@@ -92,18 +92,13 @@ export function resolveContinuationSafetySnapshot(ctx: AppIpcContext, sessionId:
     () => ctx.workDirManager.getActiveWorkDir()) : null
   if (!workDir) throw new Error('CONTINUATION_WORKDIR_UNAVAILABLE')
   const inputs = readExposureInputsFromDb(ctx.db)
-  const rules = loadEffectivePolicyRules(ctx.db, lane)
-  const exposed = exposedToolNamesForLane(lane, ...inputs, undefined, rules)
+  const authorization = resolveLanePolicyAuthorization(ctx.db, lane)
+  const exposed = exposedToolNamesForLane(lane, ...inputs, undefined, authorization.effectiveRules)
   const builtins = BUILTIN_TOOL_DEFINITIONS.filter((tool) => exposed.includes(tool.name))
     .map((tool) => ({ name: tool.name, inputSchema: tool.input_schema }))
   const mcp = buildSnapshotFromDb(ctx.db, { remoteContext: lane !== 'desktop' })
   const mcpTools = [...mcp.entries.values()].map((tool) => ({ name: tool.mappedName, inputSchema: tool.inputSchema }))
-  const authorization = resolveEffectivePolicyRulesWithOrigin(ctx.db, lane)
-  const authorizationVersion = createHash('sha256').update(JSON.stringify({
-    effectiveRules: authorization.rules,
-    lanePackage: readPolicyPackages(ctx.db)[lane],
-    policyOrigins: authorization.origins
-  })).digest('hex')
+  const authorizationVersion = authorization.authorizationVersion
   return createContinuationSafetySnapshot({
     workDirProfileId: workDir.profileId,
     workDir: workDir.workDir,

@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import type { ToolCallRecord } from '../../../shared/domainTypes'
 import { pathBasename } from './toolCallDisplay'
 import { ToolRowIcon } from './ToolRowIcon'
-import { buildUnifiedDiffLines, diffLineStats } from './writeConfirmDiff'
+import { buildUnifiedDiffLines, diffLineStats } from '../../../shared/writeDiffStats'
 import { useTypedTranslation } from '../../i18n/useTypedTranslation'
 
 type Props = {

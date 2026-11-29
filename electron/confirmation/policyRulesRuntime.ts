@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { ExecutionLane, PolicyRule } from '../../src/shared/confirmation/types'
 import { DEFAULT_POLICY_RULES } from '../../src/shared/policy/defaultRules'
 import {
@@ -10,11 +11,10 @@ import {
   type PolicyPackage,
   type PolicyPackageMap
 } from '../../src/shared/policy/policyPackages'
-import { getConfigValue, setConfigValue, type AppDatabase } from '../database'
-import { getDbConnection } from '../database'
+import { intersectPolicyRulesWithFloor } from '../../src/shared/policy/policyFloor'
+import { getConfigValue, setConfigValue, type AppDatabase, getDbConnection } from '../database'
 import { PolicyRuleStore } from './policyRuleStore'
-import { readImPolicySnapshot } from './imPolicyStore'
-import { readPolicyBehaviorSnapshot } from './imPolicyStore'
+import { readImPolicySnapshot, readPolicyBehaviorSnapshot } from './imPolicyStore'
 
 /** 套餐映射持久化 key（configs 表 key-value，JSON）。 */
 export const POLICY_PACKAGES_CONFIG_KEY = 'config.policyPackages'
@@ -208,7 +208,9 @@ export function resolveEffectivePolicyRulesWithOrigin(
   const resolved = resolvePolicyRules({ lane, packages, overrides, rules: baseRules })
   const overrideById = new Map(overrides.map((o) => [o.ruleId, o]))
   const baseById = new Map(baseRules.map((r) => [r.id, r]))
-  const resolvedWithUserOverrides = resolved.map((rule) => overrideById.has(rule.id) ? { ...rule, userOverride: true as const } : rule)
+  const resolvedWithUserOverrides = overrides.length === 0
+    ? resolved
+    : resolved.map((rule) => overrideById.has(rule.id) ? { ...rule, userOverride: true as const } : rule)
   for (const rule of resolvedWithUserOverrides) {
     const override = overrideById.get(rule.id)
     if (override) {
@@ -223,38 +225,84 @@ export function resolveEffectivePolicyRulesWithOrigin(
   return { rules: resolvedWithUserOverrides, origins, disabledRuleIds: [] }
 }
 
-export function loadLanePolicyContext(db: AppDatabase, lane: ExecutionLane): { rules: PolicyRule[]; pkg: PolicyPackage } {
+export function resolveEffectiveLanePackage(db: AppDatabase, lane: ExecutionLane): PolicyPackage {
   if (lane === 'desktop') {
     const snapshot = desktopSnapshot(db)
-    if (snapshot) {
-      const packages = { ...DEFAULT_POLICY_PACKAGES, desktop: isPolicyPackage(snapshot.snapshot.selectedPackage) ? snapshot.snapshot.selectedPackage : 'standard' }
-      const rawOverrides = snapshot.snapshot.ruleOverrides && typeof snapshot.snapshot.ruleOverrides === 'object' && !Array.isArray(snapshot.snapshot.ruleOverrides)
-        ? snapshot.snapshot.ruleOverrides as Record<string, unknown> : {}
-      const overrides = packages.desktop === 'custom' ? Object.entries(rawOverrides).flatMap(([ruleId, action]) => {
-        const validation = validateRuleOverride(DEFAULT_POLICY_RULES, ruleId, action, 'desktop')
-        return validation.ok ? [{ ruleId, action: action as PolicyRule['action'] }] : []
-      }) : []
-      return { rules: resolvePolicyRules({ lane, packages, overrides, rules: DEFAULT_POLICY_RULES }), pkg: packages.desktop }
-    }
+    if (snapshot && isPolicyPackage(snapshot.snapshot.selectedPackage)) return snapshot.snapshot.selectedPackage
   }
   if (lane === 'wechat' || lane === 'feishu') {
-    const context = imSnapshotContext(db, lane)
-    if (context) return { rules: context.rules, pkg: context.pkg }
+    try {
+      const snapshot = readImPolicySnapshot(getDbConnection(db), { supportedBehaviorVersions: ['im-v1.6', 'im-standard-v2'] })
+      if (snapshot.policyBehaviorVersion === 'im-standard-v2') {
+        return isPolicyPackage(snapshot.snapshot.selectedPackage) ? snapshot.snapshot.selectedPackage : 'standard'
+      }
+    } catch { /* fall back to legacy package map */ }
   }
-  const packages = readPolicyPackages(db)
-  const pkg = packages[lane] ?? 'standard'
-  const baseRules = DEFAULT_POLICY_RULES
-  const overrides = pkg === 'custom' ? new PolicyRuleStore(getDbConnection(db)).listOverrides() : []
-  return { rules: resolvePolicyRules({ lane, packages, overrides, rules: baseRules }), pkg }
+  return readPolicyPackages(db)[lane] ?? 'standard'
+}
+
+export function readCurrentPolicyBinding(db: AppDatabase, lane: ExecutionLane): { domain: 'desktop' | 'im'; policyBehaviorVersion: string; revision: number; epoch: number } | undefined {
+  if (lane === 'automation') return undefined
+  const domain: 'desktop' | 'im' = lane === 'wechat' || lane === 'feishu' ? 'im' : 'desktop'
+  try {
+    const conn = getDbConnection(db)
+    const snapshot = readPolicyBehaviorSnapshot(conn, domain, {
+      supportedBehaviorVersions: domain === 'im' ? ['im-v1.6', 'im-standard-v2'] : ['desktop-v1']
+    })
+    const epochRow = conn.prepare('SELECT epoch FROM policy_authorization_epochs WHERE domain=?').get(domain) as { epoch: number } | undefined
+    if (!epochRow || !Number.isSafeInteger(epochRow.epoch)) return undefined
+    return { domain, policyBehaviorVersion: snapshot.policyBehaviorVersion, revision: snapshot.revision, epoch: epochRow.epoch }
+  } catch {
+    return undefined
+  }
+}
+
+export function resolveLanePolicyAuthorization(
+  db: AppDatabase,
+  lane: ExecutionLane,
+  options?: { parentFloor?: PolicyRule[]; explicitLanePackage?: PolicyPackage }
+): {
+  effectiveRules: PolicyRule[]
+  lanePackage: PolicyPackage
+  policyOrigins: Record<string, PolicyRuleOrigin>
+  disabledRuleIds: string[]
+  policyBinding?: { domain: 'desktop' | 'im'; policyBehaviorVersion: string; revision: number; epoch: number }
+  authorizationVersion: string
+} {
+  const origin = resolveEffectivePolicyRulesWithOrigin(db, lane)
+  const effectiveRules = options?.parentFloor
+    ? intersectPolicyRulesWithFloor(origin.rules, options.parentFloor)
+    : origin.rules
+  const lanePackage = options?.explicitLanePackage ?? resolveEffectiveLanePackage(db, lane)
+  const policyBinding = readCurrentPolicyBinding(db, lane)
+  const authorizationVersion = createHash('sha256').update(JSON.stringify({
+    effectiveRules,
+    lanePackage,
+    policyOrigins: origin.origins,
+    policyBinding
+  })).digest('hex')
+  return {
+    effectiveRules,
+    lanePackage,
+    policyOrigins: origin.origins,
+    disabledRuleIds: origin.disabledRuleIds,
+    ...(policyBinding ? { policyBinding } : {}),
+    authorizationVersion
+  }
+}
+
+export function loadLanePolicyContext(db: AppDatabase, lane: ExecutionLane): { rules: PolicyRule[]; pkg: PolicyPackage } {
+  return {
+    rules: resolveEffectivePolicyRulesWithOrigin(db, lane).rules,
+    pkg: resolveEffectiveLanePackage(db, lane)
+  }
 }
 
 /**
- * 按链路加载生效规则集：恒等情形（standard、无清单目标命中的 strict/loose）返回 DEFAULT_POLICY_RULES
- * 引用（零行为变化快路径）；strict / loose 为范围档（scope-* 条目取代目标，S1 偏差 15）；
- * desktop standard 的「自动」ask→auto-evaluator 由引擎产出层经 deps.transform 解释，不在规则集层面。
+ * 按链路加载生效规则集：统一委托给 resolveEffectivePolicyRulesWithOrigin（单一规则读取源）。
  */
 export function loadEffectivePolicyRules(db: AppDatabase, lane: ExecutionLane): PolicyRule[] {
-  return loadLanePolicyContext(db, lane).rules
+  return resolveEffectivePolicyRulesWithOrigin(db, lane).rules
 }
 
 /** 设置页展示用：默认规则 + 当前覆盖合并视图（overridden 标记）。 */

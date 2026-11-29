@@ -1644,8 +1644,8 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     ts: Date.now(),
     event: 'policy.decision',
     lane,
-    ...(lane === 'wechat' || lane === 'feishu' ? { policyDomain: 'im' as const } : { policyDomain: 'desktop' as const }),
-    ...(args.policyBinding ? { policyDomain, policyBehaviorVersion: args.policyBinding.policyBehaviorVersion,
+    policyDomain,
+    ...(args.policyBinding ? { policyBehaviorVersion: args.policyBinding.policyBehaviorVersion,
       policyRevision: args.policyBinding.revision, policyEpoch: args.policyBinding.epoch } :
       args.imPolicySnapshot ? { policyBehaviorVersion: args.imPolicySnapshot.policyBehaviorVersion, policyRevision: args.imPolicySnapshot.revision } : {}),
     factsCompleteness,

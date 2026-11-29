@@ -302,4 +302,17 @@ describe('policy domain read IPC contract', () => {
     expect(lockedOverride.status).toBe('committed')
     db.close()
   })
+
+  it('notifies exposure/policy change hook on both wechat and feishu lanes after policy:write commits', async () => {
+    const db = createMemoryAppDb('policy-ipc-exposure-hook')
+    const conn = getDbConnection(db)
+    commitImPolicySnapshot(conn, { policyBehaviorVersion: 'im-standard-v2', snapshot: { selectedPackage: 'standard' }, updatedAt: 1, eventId: 'seed-hook' })
+    const onPolicyChanged = vi.fn()
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    registerPolicyIpc({ handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) } as never, db as never, { onPolicyChanged })
+    await handlers.get('policy:write')!({}, { lane: 'wechat', expectedRevision: 1, change: { kind: 'package', package: 'strict' } })
+    expect(onPolicyChanged).toHaveBeenCalledWith('wechat')
+    expect(onPolicyChanged).toHaveBeenCalledWith('feishu')
+    db.close()
+  })
 })
