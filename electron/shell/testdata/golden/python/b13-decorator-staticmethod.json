@@ -1,9 +1,0 @@
-{
-  "id": "b13-decorator-staticmethod",
-  "group": "previously-failed",
-  "patternIds": [],
-  "coverage": "partial",
-  "uncertaintyKinds": [
-    "implicit-call-unresolved"
-  ]
-}

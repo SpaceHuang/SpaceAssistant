@@ -115,13 +115,12 @@ const DESKTOP_TRANSFORMS: LaneProfile['transforms'] = {
 const DESKTOP_RULE_ACTION_OVERRIDES: LaneProfile['ruleActionOverrides'] = {
   standard: {
     'browser-act-ask-desktop': 'allow',
-    'script-network-ask-desktop': 'auto-evaluator',
     'browser-act-danger-ask': 'auto-evaluator',
     'lark-write-ask': 'auto-evaluator',
     'default-write-execute-ask': 'auto-evaluator'
   },
   loose: {
-    'script-network-ask-desktop': 'auto-evaluator',
+    'script-review': 'auto-evaluator',
     'browser-act-ask-desktop': 'allow',
     'browser-act-danger-ask': 'auto-evaluator',
     'lark-write-ask': 'auto-evaluator',
@@ -169,7 +168,6 @@ const DESKTOP_SCOPE_PACKAGES: LaneProfile['scopePackages'] = {
     scopeVariant('desktop', 'strict', 'shell-precheck-auto-allow', 'ask', 'strict 范围档：shell 预检快通道纳入确认范围'),
     scopeVariant('desktop', 'strict', 'read-target-workdir-allow', 'ask', 'strict 范围档：工作目录读取纳入确认范围'),
     scopeVariant('desktop', 'strict', 'path-outside-readonly-allow', 'ask', 'strict 范围档：目录外读取纳入确认范围'),
-    scopeVariant('desktop', 'strict', 'script-clean-allow-desktop', 'ask', 'strict 范围档：clean 脚本免确认纳入确认范围'),
     scopeVariant('desktop', 'strict', 'browser-act-allow-unconfigured', 'ask', 'strict 范围档：浏览器 act 免确认开关域纳入确认范围'),
     scopeVariant('desktop', 'strict', 'lark-read-allow', 'ask', 'strict 范围档：lark 读类免确认纳入确认范围'),
     scopeVariant('desktop', 'strict', 'toolkit-read-allow', 'ask', 'strict 范围档：能力集合只读免确认纳入确认范围'),

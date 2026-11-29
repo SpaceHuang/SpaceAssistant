@@ -5,9 +5,8 @@ import type {
   ToolActionDescriptor
 } from '../../../src/shared/confirmation/types'
 import { CONFIRMATION_LABELS } from '../../../src/shared/confirmation/labels'
-import { extractCommandSignals } from './commandSequenceExtractor'
+import { classifyShellCommand, normalizeShellSignature } from '../../shell/shellQuickClassifier'
 import { buildPathSignal } from './pathClassifier'
-import { extractScriptSignals } from './scriptAnalysisExtractor'
 import { extractBrowserSignals } from './browserDomainExtractor'
 import { extractOutboundTarget, extractLarkSubcommand } from './outboundExtractors'
 import { extractToolkitCapability } from './toolkitCapabilityExtractor'
@@ -21,13 +20,29 @@ const EXTRACTOR_IMPLEMENTATIONS: Record<
 > = {
   'command-sequence': (input, env) => {
     const command = typeof input.command === 'string' ? input.command : ''
-    const r = extractCommandSignals(command, env)
-    return { signals: r.signals, summaryText: r.summary.text }
-  },
-  'script-analysis': (input, env) => {
-    const code = typeof input.code === 'string' ? input.code : ''
-    const r = extractScriptSignals(code, env)
-    return { signals: r.signals, summaryText: r.summary.text }
+    const cls = classifyShellCommand(command, env.os)
+    if (cls.argv.length === 0 && !command.trim()) {
+      return {
+        signals: [
+          { kind: 'extraction-failed', reason: 'empty-command' },
+          { kind: 'command-effect', effect: 'unknown' },
+          { kind: 'shell-analysis-completeness', completeness: 'partial', unknownReasons: ['empty-command'] }
+        ],
+        summaryText: CONFIRMATION_LABELS.summaryEmptyCommand
+      }
+    }
+    const sig = normalizeShellSignature(command)
+    const verb = cls.argv[0] ?? ''
+    const args = cls.argv.slice(1)
+    const complete = !cls.hasMetasyntax && cls.argv.length > 0
+    return {
+      signals: [
+        { kind: 'command-sequence', commands: cls.argv.length ? [{ verb, args, signature: sig, effectiveCwd: env.workDir }] : [], ...(cls.persistable ? { persistable: true } : {}) },
+        { kind: 'command-effect', effect: cls.commandEffect },
+        { kind: 'shell-analysis-completeness', completeness: complete ? 'complete' : 'partial', unknownReasons: complete ? [] : ['shell-metasyntax'] }
+      ],
+      summaryText: sig ? `${CONFIRMATION_LABELS.summaryCommandSequencePrefix}${sig}` : CONFIRMATION_LABELS.summaryEmptyCommand
+    }
   },
   'browser-domain': (input, _env) => {
     const r = extractBrowserSignals(input, _env)

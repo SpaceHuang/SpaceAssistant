@@ -1,17 +1,23 @@
-import type {
-  ApprovalCluePack,
-  ApprovalInvocation,
-  ApprovalInvocationResult,
-  ConfirmAnswererPolicy,
-  ConfirmOutcome,
-  ConfirmRequest,
-  ConfirmationChannel,
-  ExecutionLane
+import { createHash } from 'node:crypto'
+import {
+  SCRIPT_AUTO_REVIEW_MAX_BYTES,
+  type ApprovalCluePack,
+  type ApprovalInvocation,
+  type ApprovalInvocationResult,
+  type ConfirmAnswererPolicy,
+  type ConfirmOutcome,
+  type ConfirmRequest,
+  type ConfirmationChannel,
+  type ExecutionLane
 } from '../../src/shared/confirmation/types'
 import { signalChatCancel } from '../chatCancelRegistry'
 import type { AuditSink } from './channels'
-import { renderCommandSequence } from './extractors/commandSequenceExtractor'
 import type { ApprovalAdmissionLike } from '../runtime/agentRuntime'
+
+function renderCommandSequence(parts: ReadonlyArray<{ text: string; connector?: string }>): string {
+  const kept = parts.filter((p) => p.text)
+  return kept.map((p, i) => (i === 0 ? p.text : `${p.connector ?? '&&'} ${p.text}`)).join(' ')
+}
 
 /** 审批调用默认超时上界（方案 §12-2 取值 30s）；req.timeoutMs / policy.timeoutMs 可覆盖，必须有上界。 */
 export const DEFAULT_AGENT_APPROVAL_TIMEOUT_MS = 30_000
@@ -105,6 +111,9 @@ export function deriveClueExtras(facts: ConfirmRequest['facts']): Partial<Approv
     }
     if (s.kind === 'network-egress' && !extras.url && s.domains.length > 0) extras.url = s.domains[0]
     // R3：MCP 调用事实 → 线索包（url 优先，其次 path；附脱敏入参摘要）
+    if (s.kind === 'script-source') {
+      extras.scriptSource = { language: s.language, code: s.code, byteLength: s.byteLength }
+    }
     if (s.kind === 'mcp-invocation') {
       if (!extras.url && s.targetUrl) extras.url = s.targetUrl
       if (!extras.targetPath && !extras.url && s.targetPath) extras.targetPath = s.targetPath
@@ -262,10 +271,14 @@ export class AgentChannel implements ConfirmationChannel {
       actor: 'agent',
       actorRef: { profileId, invocationId }
     })
-    const scriptReviewUndetermined = req.facts.toolName === 'run_script' && (
-      clue.scriptEvidence?.sufficiency !== 'sufficient' ||
-      clue.scriptApprovalBinding?.sha256 !== clue.scriptEvidence.contentDigest
+    const hasValidScriptSource = Boolean(
+      clue.scriptSource
+      && clue.scriptSource.byteLength <= SCRIPT_AUTO_REVIEW_MAX_BYTES
+      && Buffer.byteLength(clue.scriptSource.code, 'utf8') === clue.scriptSource.byteLength
+      && clue.scriptApprovalBinding?.sha256
+      && createHash('sha256').update(clue.scriptSource.code, 'utf8').digest('hex') === clue.scriptApprovalBinding.sha256
     )
+    const scriptReviewUndetermined = req.facts.toolName === 'run_script' && !hasValidScriptSource
     if (scriptReviewUndetermined) {
       this.deps.audit?.record({
         ts: Date.now(), event: 'confirm.outcome', lane: this.deps.lane,

@@ -1,8 +1,0 @@
-{
-  "id": "a19-shutil-rmtree",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A2"
-  ],
-  "coverage": "complete"
-}

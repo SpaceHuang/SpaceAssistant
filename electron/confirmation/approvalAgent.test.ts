@@ -1324,4 +1324,15 @@ describe('R5 护栏：审批提示词与 Skill 三态合同一致性（防漂移
     expect(rendered).toMatch(/跨消息/)
     expect(rendered).toContain('不产生记忆或范围授权')
   })
+
+  it('renders full scriptSource inside untrusted fence and neutralizes fence breakouts', async () => {
+    const { renderCluePackForTest } = await import('./approvalAgent')
+    const code = '```python\nprint("ok")\n```'
+    const rendered = renderCluePackForTest({
+      ...clue({ toolName: 'run_script', actionClass: 'execute', riskLevel: 'high' }),
+      scriptSource: { language: 'python', code, byteLength: Buffer.byteLength(code, 'utf8') }
+    } as never)
+    expect(rendered).toContain('[脚本源码（python')
+    expect(rendered).toContain('\u200b`')
+  })
 })

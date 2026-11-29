@@ -1,9 +1,0 @@
-{
-  "id": "b10-def-default-args",
-  "group": "previously-failed",
-  "patternIds": [],
-  "coverage": "partial",
-  "uncertaintyKinds": [
-    "implicit-call-unresolved"
-  ]
-}

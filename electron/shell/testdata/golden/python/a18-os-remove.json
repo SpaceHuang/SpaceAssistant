@@ -1,8 +1,0 @@
-{
-  "id": "a18-os-remove",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A2"
-  ],
-  "coverage": "complete"
-}

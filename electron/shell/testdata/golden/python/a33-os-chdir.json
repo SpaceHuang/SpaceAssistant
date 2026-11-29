@@ -1,8 +1,0 @@
-{
-  "id": "a33-os-chdir",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A9"
-  ],
-  "coverage": "complete"
-}

@@ -1,8 +1,0 @@
-{
-  "id": "a28-requests-get",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A6"
-  ],
-  "coverage": "complete"
-}

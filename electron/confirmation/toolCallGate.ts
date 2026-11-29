@@ -6,11 +6,11 @@ import path from 'node:path'
 import { decide, ruleMatchesInvocation } from '../../src/shared/policy/policyEngine'
 import { createImAttachmentFacts } from '../../src/shared/confirmation/imAttachmentFacts'
 import { createInvocationExtractorVersion } from '../../src/shared/confirmation/extractorVersion'
-import type { PolicyRule } from '../../src/shared/confirmation/types'
+import {
+  SCRIPT_AUTO_REVIEW_MAX_BYTES,
+  type PolicyRule
+} from '../../src/shared/confirmation/types'
 import { resolveImPolicyFloorForVersion, validatePolicyRulesFloor } from '../../src/shared/policy/policyFloor'
-import { extractScriptSignals } from './extractors/scriptAnalysisExtractor'
-import { parsePythonModule, ScriptParseUnavailableError } from '../shell/scriptContentSecurity'
-import { IrCoverageError, type IrModule } from '../shell/scriptIr/types'
 import { getBuiltinToolMetadata } from '../../src/shared/builtinToolMetadata'
 import type {
   AutoApproveFallback,
@@ -96,9 +96,7 @@ function isWikiRawSignalTarget(args: { workDir: string; userDataDir: string; wik
   return classifyWikiPath(args.workDir, wikiConfig, vocabulary) === 'raw'
 }
 import { precheckRunShellTool } from '../shell/shellToolLoopHelpers'
-import { analyzeShellCommand } from '../shell/analyzeShellCommand'
-import { classifyShellCommandEffect } from './extractors/shellEffectFacts'
-import { extractScriptPathFacts, type ScriptPathFacts } from './extractors/scriptPathFacts'
+import { classifyShellCommand, extractShellPathTokens, type ShellQuickClassification } from '../shell/shellQuickClassifier'
 import { getEffectiveSensitivePrefixes } from '../shell/shellSensitivePaths'
 import { matchAutomationGrepPermission, matchAutomationMcpPermission, matchAutomationScriptPermission, resolveAutomationShellWorkingDirectory } from '../butler/automationTaskPermissionMatch'
 import { evaluateFileToolAutoApproval } from '../tools/writeFileAutoApproval'
@@ -317,17 +315,8 @@ export interface ToolCallGateResult {
   fileAutoApproved?: boolean
   /** MCP 条目回传（确认卡片载荷）。 */
   mcpEntry?: McpToolSnapshotEntry
-  /** run_script 路径分析未覆盖时的用户提示。 */
-  scriptPathHint?: string
   /** R2：结构化诊断（deny / require-confirm 与 decision 成对出现；auto-allow 不产）。 */
   diagnostics?: SafetyDiagnostics
-}
-
-function buildScriptPathHint(unknownReason: 'dynamic-execution' | 'unmodeled-call' | null | undefined, evidence: ReadonlyArray<{ call: string; reason: 'dynamic-execution' | 'unmodeled-call' }>, declaration?: 'workdir-readonly'): string {
-  const names = evidence.map((item) => item.call)
-  const prefix = unknownReason === 'dynamic-execution' ? CONFIRMATION_LABELS.scriptDynamicExecutionHintPrefix : CONFIRMATION_LABELS.scriptPathUnknownHintPrefix
-  const body = names.length ? names.join('、') : CONFIRMATION_LABELS.scriptPathUnknownHintFallback
-  return `${prefix}${body}${declaration ? `；${CONFIRMATION_LABELS.scriptDeclarationHint}` : ''}`
 }
 
 function laneOf(remoteContext: RemoteContext | undefined, explicitLane?: ExecutionLane): ExecutionLane {
@@ -435,18 +424,15 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     return result
   }
 
-  // ===== 前置 validator：run_shell 预检（deny 短路，不进引擎）=====
+  // ===== 前置 validator：run_shell 轻量分类与路径探测 =====
   let shellLegacyAutoAllowEligible = false
-  let shellAnalysis: ShellAnalysisResult | undefined
+  let shellClassification: ShellQuickClassification | undefined
   let shellPathSignals: import('../../src/shared/confirmation/types').FactSignal[] = []
   let shellPathProbeFailed = false
   if (args.toolName === 'run_shell') {
     const command = typeof args.toolInput.command === 'string' ? args.toolInput.command : ''
-    shellAnalysis = await analyzeShellCommand(args.workDir, command, process.platform, args.shellConfig, args.userDataDir)
-    const shellFacts = shellAnalysis.facts
-    if (!shellFacts || shellFacts.analysisCompleteness !== 'complete') shellPathProbeFailed = true
-    const pathLiterals = [...(shellFacts?.paths ?? []), ...(shellFacts?.redirects ?? []), ...shellAnalysis.pathVerdict.violations.map((v) => v.path ?? ''), ...(shellAnalysis.shellSecurityHints.scannedPaths ?? [])]
-      .filter((value): value is string => typeof value === 'string' && value.length > 0)
+    shellClassification = classifyShellCommand(command, process.platform)
+    const pathLiterals = extractShellPathTokens(command)
     const home = os.homedir()
     const uniquePaths = new Set<string>()
     for (const literal of pathLiterals) {
@@ -463,19 +449,10 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
         shellPathProbeFailed = true
       }
     }
-    if (shellAnalysis.shellSecurityHints.outsideWorkDirRisk) shellPathSignals.push({ kind: 'path-outside-heuristic', reason: 'command-may-touch-outside-workdir' })
-    shellPathSignals.push({ kind: 'command-effect', effect: classifyShellCommandEffect(command, shellAnalysis) })
-    const onlyGitQuery = shellFacts?.analysisCompleteness === 'complete' && shellFacts.operations.length === 1 &&
-      shellFacts.unresolved.length === 0 && (shellFacts.connectors?.length ?? 0) === 0 && (shellFacts.redirects?.length ?? 0) === 0 &&
-      shellFacts.operations[0]?.verb.toLowerCase().split(/[\\/]/).pop() === 'git'
-    if (onlyGitQuery) {
-      const gitArgs = shellFacts!.operations[0]!.args
-      const subcommandIndex = gitArgs.findIndex((arg) => !arg.startsWith('-'))
-      const subcommand = gitArgs[subcommandIndex]?.toLowerCase()
-      const options = gitArgs.filter((_, index) => index !== subcommandIndex)
-      if ((subcommand === 'status' || subcommand === 'log') && options.every((arg) => ['--short', '--oneline', '--decorate', '--no-color'].includes(arg))) {
-        shellPathSignals.push({ kind: 'im-shell-review-candidate', command: subcommand === 'status' ? 'git-status' : 'git-log' })
-      }
+    if (shellClassification.outsideWorkDirRisk) shellPathSignals.push({ kind: 'path-outside-heuristic', reason: 'command-may-touch-outside-workdir' })
+    shellPathSignals.push({ kind: 'command-effect', effect: shellClassification.commandEffect })
+    if (shellClassification.isGitStatusOrLogRead) {
+      shellPathSignals.push({ kind: 'im-shell-review-candidate', command: shellClassification.isGitStatusOrLogRead })
     }
     if (shellPathProbeFailed) shellPathSignals.push({ kind: 'extraction-failed', reason: 'shell-path-facts-incomplete' })
     const precheck = await (args.runShellPrecheck ?? precheckRunShellTool)({
@@ -485,7 +462,7 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
       shellConfig: args.shellConfig,
       // Automation uses per-task approval, never desktop trusted-command state or its cache side effects.
       shellPrecheck: lane === 'automation' || args.phase === 'recheck' ? undefined : args.shellPrecheck,
-      analysis: shellAnalysis
+      classification: shellClassification
     })
     if (!precheck.ok) {
       result.shellPrecheckDeny = {
@@ -568,6 +545,10 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
 
   const shellZones = shellPathSignals.flatMap((signal) => signal.kind === 'path-target' ? [signal.zone] : [])
   const shellOutsideReadOnly = lane === 'desktop' && args.toolName === 'run_shell' && shellZones.length > 0 && shellZones.every((zone) => zone === 'outside-workdir') && shellPathSignals.some((signal) => signal.kind === 'command-effect' && signal.effect === 'read-only') && !shellPathProbeFailed && !shellPathSignals.some((signal) => signal.kind === 'path-outside-heuristic' || signal.kind === 'extraction-failed')
+  const shellReadOnlyAutoAllow = lane === 'desktop' && args.toolName === 'run_shell' && !args.runShellPrecheck &&
+    shellClassification?.disposition === 'read-only' && !shellPathProbeFailed &&
+    !shellPathSignals.some((signal) => signal.kind === 'path-target' && (signal.zone === 'sensitive-file' || signal.zone === 'system-dir')) &&
+    !shellPathSignals.some((signal) => signal.kind === 'path-outside-heuristic' || signal.kind === 'extraction-failed')
 
   // ===== 事实提取 =====
   let facts: ContentFacts
@@ -670,90 +651,39 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
   } else if (args.toolName === 'run_script') {
     const code = typeof args.toolInput.code === 'string' ? args.toolInput.code : ''
     const requestedLanguage = typeof args.toolInput.language === 'string' ? args.toolInput.language : 'python'
-    const pythonLanguage = requestedLanguage === 'python'
-    let preParsedIr: IrModule | undefined
-    let scriptParseFailure: 'parse_error' | 'script-analysis-ir-uncovered' | 'script-parser-unavailable' | undefined
-    if (pythonLanguage) {
-      try {
-        preParsedIr = parsePythonModule(code)
-      } catch (error) {
-        const errorRecord = error && typeof error === 'object' ? error as { name?: string; reason?: string } : undefined
-        scriptParseFailure = errorRecord?.name === 'IrCoverageError' ? 'script-analysis-ir-uncovered'
-          : errorRecord?.name === 'ScriptParseUnavailableError' && errorRecord.reason === 'not_initialized' ? 'script-parser-unavailable'
-            : 'parse_error'
+    const language: 'python' | 'javascript' | 'typescript' | 'powershell' | 'unknown' =
+      requestedLanguage === 'python' || requestedLanguage === 'javascript' || requestedLanguage === 'typescript' || requestedLanguage === 'powershell'
+        ? requestedLanguage
+        : 'unknown'
+    const byteLength = Buffer.byteLength(code, 'utf8')
+    const oversize = byteLength > SCRIPT_AUTO_REVIEW_MAX_BYTES
+    const signals: FactSignal[] = [
+      oversize
+        ? { kind: 'script-oversize-for-auto-review', byteLength, maxBytes: SCRIPT_AUTO_REVIEW_MAX_BYTES }
+        : { kind: 'script-source', language, code, byteLength },
+      {
+        kind: 'script-path-extraction',
+        completeness: 'complete',
+        dynamicAccess: false,
+        dynamicKinds: [],
+        sourceEvidenceComplete: !oversize,
+        contentDigest: createHash('sha256').update(code, 'utf8').digest('hex'),
+        workdirDigest: createHash('sha256').update(path.resolve(args.workDir), 'utf8').digest('hex'),
+        parametersDigest: createHash('sha256').update(JSON.stringify({ ...args.toolInput, code }), 'utf8').digest('hex'),
+        environmentDigest: stableScriptMaterialDigest({ workDir: path.resolve(args.workDir), userDataDir: path.resolve(args.userDataDir), lane })
       }
-    }
-    const language: 'python' | 'javascript' | 'typescript' | 'powershell' | 'unknown' = requestedLanguage === 'python' || requestedLanguage === 'javascript' || requestedLanguage === 'typescript' || requestedLanguage === 'powershell'
-      ? requestedLanguage
-      : 'unknown'
-    const scriptPaths: ScriptPathFacts = pythonLanguage
-      ? preParsedIr ? extractScriptPathFacts(code, 'python', preParsedIr) : {
-        paths: [], completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution', dynamicKinds: ['path-analysis-unavailable'], unknownEvidence: []
-      }
-      : extractScriptPathFacts(code, language)
-    const pythonSignals = pythonLanguage ? extractScriptSignals(code, env, preParsedIr, scriptParseFailure) : undefined
-    const signals: FactSignal[] = pythonLanguage
-      ? pythonSignals!.signals
-      : [{ kind: 'script-language-analysis' as const, language: language === 'python' ? 'unknown' as const : language, status: 'unverified' as const }]
-    const networkReviewCandidate = signals.some((signal) => signal.kind === 'im-script-network-review-candidate' && signal.status === 'complete')
-    let scriptEnvironmentDigest: string | undefined
-    if (networkReviewCandidate) {
-      scriptEnvironmentDigest = stableScriptMaterialDigest(buildScriptExecutionEnv(process.env, lane, true))
-      signals.push({ kind: 'script-execution-environment', status: 'complete', digest: scriptEnvironmentDigest })
-      const scriptSettings = {
-        workDir: args.workDir, userDataDir: args.userDataDir, scriptTimeout: args.toolsConfig.scriptTimeout,
-        ...(args.toolsConfig.pythonPath !== undefined ? { pythonPath: args.toolsConfig.pythonPath } : {}),
-        ...(args.toolsConfig.scriptInterpreterPaths ? { scriptInterpreterPaths: args.toolsConfig.scriptInterpreterPaths } : {})
-      }
-      signals.push({ kind: 'script-execution-settings', status: 'complete', digest: stableScriptMaterialDigest(scriptSettings), interpreter: args.toolsConfig.pythonPath?.trim() || 'python' })
-    }
-    let summary = pythonLanguage
-      ? pythonSignals!.summary
-      : { text: `run_script ${language} 路径事实已提取；内容安全分析未认证` }
-    signals.push({
-      kind: 'script-path-extraction',
-      completeness: scriptPaths.completeness,
-      dynamicAccess: scriptPaths.dynamicAccess,
-      ...(scriptPaths.completeness === 'unknown'
-        ? { unknownReason: scriptPaths.unknownReason ?? 'dynamic-execution' }
-        : {}),
-      dynamicKinds: scriptPaths.dynamicKinds,
-      sourceEvidenceComplete: false,
-      contentDigest: createHash('sha256').update(code, 'utf8').digest('hex'),
-      workdirDigest: createHash('sha256').update(path.resolve(args.workDir), 'utf8').digest('hex'),
-      parametersDigest: createHash('sha256').update(JSON.stringify({ ...args.toolInput, code }), 'utf8').digest('hex'),
-      environmentDigest: stableScriptMaterialDigest({ workDir: path.resolve(args.workDir), userDataDir: path.resolve(args.userDataDir), lane, scriptEnvironmentDigest }),
-    })
-    let scriptPathHint: string | undefined
-    if (scriptPaths.completeness === 'unknown') {
-      scriptPathHint = buildScriptPathHint(scriptPaths.unknownReason, scriptPaths.unknownEvidence ?? [], scriptPaths.declaration)
-      summary = { ...summary, text: `${summary.text} ${scriptPathHint}` }
-    }
-    for (const rawPath of scriptPaths.paths) {
-      try {
-        const pathFact = await probeWritePathFact({ rawPath, workDir: args.workDir, workDirs: args.taskWorkDirs, userDataDir: args.userDataDir, homeDir: os.homedir(), customSensitivePrefixes: args.shellConfig?.customSensitivePrefixes ?? [] })
-        signals.push({ kind: 'path-target', path: pathFact.normalizedPath, zone: pathFact.zone })
-      } catch {
-        signals.push({ kind: 'extraction-failed', reason: 'script-path-probe-failed' })
-        signals.push({ kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true })
-      }
-    }
-    if (pythonLanguage && scriptPaths.declaration) {
-      const consistent = scriptPaths.dynamicAccess === false
-        && scriptPaths.completeness === 'complete'
-        && !signals.some((signal) => signal.kind === 'script-analysis' && signal.findings.length > 0)
-        && !signals.some((signal) => signal.kind === 'path-target' && signal.zone !== 'workdir-normal')
-        && !signals.some((signal) => signal.kind === 'extraction-failed')
-      signals.push({ kind: 'script-path-declaration', scope: scriptPaths.declaration, consistent })
-    }
+    ]
     facts = {
       toolName: 'run_script',
       actionClass: 'execute',
       baseRiskLevel: 'high',
       signals,
-      summary
+      summary: {
+        text: oversize
+          ? `run_script（${language}，${byteLength} 字节，超出 ${SCRIPT_AUTO_REVIEW_MAX_BYTES} 字节自动审核上限）`
+          : `run_script（${language}，${byteLength} 字节）`
+      }
     }
-    result.scriptPathHint = scriptPathHint
   } else if (args.toolName === 'write_file' || args.toolName === 'edit_file') {
     const descriptor = getBuiltinToolMetadata(args.toolName)
     const rawPath = extractPathField(args.toolInput)
@@ -1229,7 +1159,7 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
       const route = autoEvaluatorRoutes.get(f.toolName)
       if (!route) return { approve: false as const, reason: '无评估器' }
       if (route === 'shell-precheck-auto-allow') {
-        return shellLegacyAutoAllowEligible || shellOutsideReadOnly
+        return shellLegacyAutoAllowEligible || shellOutsideReadOnly || shellReadOnlyAutoAllow
           ? { approve: true as const, reason: 'shell-precheck' }
           : { approve: false as const, reason: 'shell-precheck 未放行' }
       }
@@ -1337,29 +1267,19 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     if (signal.kind === 'browser-action' || signal.kind === 'lark-subcommand') return signal.completeness ? [signal.completeness] : []
     return []
   })
-  const scriptAnalysis = facts.signals.find((signal) => signal.kind === 'script-analysis')
-  const extractorCompleteness = facts.signals.some((signal) => signal.kind === 'extraction-failed' && signal.reason === 'parse_error')
-    ? 'parse-failed' as const
-    : facts.signals.some((signal) => signal.kind === 'extraction-failed' && signal.reason === 'script-analysis-ir-uncovered')
-      ? 'partial' as const
-    : scriptAnalysis?.kind === 'script-analysis' && scriptAnalysis.coverage === 'failed'
-      ? 'missing' as const
-      : scriptAnalysis?.kind === 'script-analysis' && scriptAnalysis.coverage === 'partial'
-        ? 'partial' as const
-        : facts.signals.some((signal) => signal.kind === 'extraction-failed')
-          ? 'missing' as const
-          : undefined
-  const invocationCompleteness = extractorCompleteness === 'parse-failed' ? 'parse-failed'
-    : completenessSignals.includes('missing') || extractorCompleteness === 'missing' ? 'missing'
-      : completenessSignals.includes('partial') || extractorCompleteness === 'partial' ? 'partial'
-        : completenessSignals.includes('authentication-missing') ? 'authentication-missing'
-          : completenessSignals.includes('capability-description-stale') ? 'capability-description-stale'
-            : 'complete'
+  const extractorCompleteness = facts.signals.some((signal) => signal.kind === 'extraction-failed')
+    ? 'missing' as const
+    : undefined
+  const invocationCompleteness = completenessSignals.includes('missing') || extractorCompleteness === 'missing' ? 'missing'
+    : completenessSignals.includes('partial') ? 'partial'
+      : completenessSignals.includes('authentication-missing') ? 'authentication-missing'
+        : completenessSignals.includes('capability-description-stale') ? 'capability-description-stale'
+          : 'complete'
   facts.signals.push({ kind: 'invocation-facts-completeness', completeness: invocationCompleteness })
-  const scriptFactsPresent = facts.signals.some((signal) => signal.kind === 'script-analysis' || signal.kind === 'script-language-analysis')
+  const scriptFactsPresent = facts.signals.some((signal) => signal.kind === 'script-source' || signal.kind === 'script-oversize-for-auto-review')
   facts.extractorVersion = createInvocationExtractorVersion({
     'invocation-facts': 'v1',
-    ...(scriptFactsPresent ? { 'script-analysis': 'v2', 'script-path-extraction': 'v2' } : {})
+    ...(scriptFactsPresent ? { 'script-source': 'v1' } : {})
   })
 
   // 写路径事实必须先于桌面写快通道。快通道只能消费已探测事实，不能自行重做路径分类。
@@ -1638,8 +1558,6 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     })
   }
   const invariantId = SYSTEM_INVARIANT_ID_BY_GATE_RULE[decision.ruleId]
-  const scriptAnalysisSignal = facts.signals.find((signal) => signal.kind === 'script-analysis')
-  const scriptContentDigest = facts.signals.find((signal) => signal.kind === 'script-path-extraction')?.contentDigest
   audit.record({
     ts: Date.now(),
     event: 'policy.decision',
@@ -1671,16 +1589,6 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     riskLevel: facts.baseRiskLevel,
     factsSummary: args.toolName === 'run_shell' ? 'run_shell 路径及命令影响事实已检查' : facts.summary.text,
     signals: facts.signals.map((s) => s.kind),
-    ...(args.toolName === 'run_script' && scriptAnalysisSignal?.kind === 'script-analysis' && scriptContentDigest
-      ? { scriptAuditInput: {
-        turnId: args.requestId ?? args.toolUseId ?? args.sessionId,
-        contentDigest: scriptContentDigest,
-        totalCount: scriptAnalysisSignal.totalCount,
-        findings: scriptAnalysisSignal.findings.map(({ pattern, class: findingClass, range, snippet }) => ({
-          pattern, class: findingClass, range, snippet
-        }))
-      } }
-      : {}),
     ...(selectedDirectoryGrant ? { directoryGrantId: selectedDirectoryGrant.grantId, directoryGrantSource: selectedDirectoryGrant.source } : {}),
     pathZones: [...new Set(facts.signals.flatMap((s) => s.kind === 'path-target' ? [s.zone] : s.kind === 'wechat-media-target' && s.zone ? [s.zone] : []))],
     decision: decision.type,

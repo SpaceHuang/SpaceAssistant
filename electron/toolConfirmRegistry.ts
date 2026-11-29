@@ -1,6 +1,6 @@
 import type { CacheKey, MemoryTier } from '../src/shared/confirmation/types'
 import { canonicalKeyJson } from './confirmation/sqliteDecisionCache'
-import { tokenizeShellArgv } from './shell/shellCommandParser'
+import { tokenizeShellArgv } from './shell/shellQuickClassifier'
 import { DEFAULT_USER_CONFIRMATION_TIMEOUT_MS } from './confirmation/confirmationTimeout'
 
 export type ToolConfirmOutcome = 'approved' | 'approved-once' | 'rejected' | 'timeout' | 'cancelled' | 'unavailable'

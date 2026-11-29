@@ -1,1 +1,0 @@
-$v = @(Get-ChildItem).Count

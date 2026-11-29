@@ -1,8 +1,0 @@
-{
-  "id": "b40-lambda-wraps-eval",
-  "group": "previously-failed",
-  "patternIds": [
-    "A3"
-  ],
-  "coverage": "complete"
-}

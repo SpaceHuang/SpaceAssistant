@@ -9,12 +9,11 @@ import type {
 import { persistShellConfig, readShellConfigFromDb } from './shellConfigDb'
 import {
   commandHasShellMetasyntax,
-  parseSimpleShellCommand,
-  type ParsedSimpleShellCommand
-} from './shellCommandParser'
+  parseSimpleShellCommand
+} from './shellQuickClassifier'
 
+export type ParsedSimpleShellCommand = ReturnType<typeof parseSimpleShellCommand>
 export { commandHasShellMetasyntax, parseSimpleShellCommand }
-export type { ParsedSimpleShellCommand }
 
 const TRUST_EXPIRE_MS = 90 * 24 * 60 * 60 * 1000
 

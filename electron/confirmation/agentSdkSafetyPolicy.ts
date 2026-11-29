@@ -62,8 +62,7 @@ export function createAgentSdkSafetyPolicy(input: {
         ...(result.reviewScopeCandidateDigest ? { reviewScopeCandidateDigest: result.reviewScopeCandidateDigest } : {}),
         ...(result.shellPrecheck ? { shellPrecheck: result.shellPrecheck } : {}),
         ...(result.autoApproveFallback ? { autoApproveFallback: result.autoApproveFallback } : {}),
-        ...(result.mcpEntry ? { mcpEntry: result.mcpEntry } : {}),
-        ...(result.scriptPathHint ? { scriptPathHint: result.scriptPathHint } : {})
+        ...(result.mcpEntry ? { mcpEntry: result.mcpEntry } : {})
       }
     }
   }

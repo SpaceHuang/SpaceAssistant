@@ -1,5 +1,5 @@
 import type { DecisionCacheEntry } from '../../src/shared/confirmation/types'
-import { normalizeShellSignature } from './extractors/commandSequenceExtractor'
+import { normalizeShellSignature } from '../shell/shellQuickClassifier'
 
 export interface ExemptionMigrationInput {
   shellTrustedCommands?: string[]

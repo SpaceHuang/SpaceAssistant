@@ -1,9 +1,0 @@
-{
-  "id": "b09-def-basic",
-  "group": "previously-failed",
-  "patternIds": [],
-  "coverage": "partial",
-  "uncertaintyKinds": [
-    "implicit-call-unresolved"
-  ]
-}

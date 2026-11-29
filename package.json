@@ -45,7 +45,6 @@
     "check:no-nul": "node scripts/check-no-nul.mjs",
     "check:ci-required-coverage": "node scripts/check-ci-required-coverage.mjs",
     "check:ci-failure-review": "node scripts/ci-failure-review.mjs",
-    "check:treesitter-wasm": "node scripts/check-treesitter-wasm.mjs",
     "check:agent-sdk-dependencies": "node --test scripts/check-agent-sdk-dependencies.test.mjs && node scripts/check-agent-sdk-dependencies.mjs",
     "check:agent-sdk": "node scripts/check-agent-sdk-boundary.mjs && npm run check:agent-sdk-dependencies && node scripts/check-agent-sdk-package-closure.mjs",
     "check:system-invariant-registry": "node scripts/check-system-invariant-registry.mjs && node scripts/check-system-invariant-registry.test.mjs",
@@ -120,12 +119,8 @@
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0",
     "shiki": "^4.0.2",
-    "tree-sitter-bash": "0.25.1",
-    "tree-sitter-powershell": "0.26.4",
-    "tree-sitter-python": "0.25.0",
     "typescript": "^5.9.3",
     "undici": "^7.30.1",
-    "web-tree-sitter": "0.27.0",
     "yaml": "^2.9.0",
     "zod": "^3.24.0"
   },
@@ -204,10 +199,6 @@
       {
         "from": "resources/tray",
         "to": "tray"
-      },
-      {
-        "from": "resources/tree-sitter",
-        "to": "tree-sitter"
       },
       {
         "from": "src/renderer/i18n/resources",

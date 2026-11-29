@@ -188,23 +188,6 @@ export const DEFAULT_POLICY_RULES: PolicyRule[] = [
     denyClass: 'forbidden',
     action: 'deny', locked: true, reason: '无法确认目标工作目录是否敏感，已阻止切换'
   },
-  {
-    id: 'script-network-deny-remote',
-    when: 'invocation',
-    match: { lane: ['wechat', 'feishu'], toolName: 'run_script', signals: ['script-finding:network-api'] },
-    denyClass: 'forbidden',
-    action: 'deny',
-    locked: true,
-    reason: '远程链路禁止执行含网络访问的脚本'
-  },
-  {
-    id: 'script-dangerous-deny',
-    when: 'invocation',
-    match: { toolName: 'run_script', signals: ['script-finding:deny'] },
-    denyClass: 'forbidden',
-    action: 'deny',
-    reason: '脚本事实包含明确危险行为'
-  },
   // 远程出站硬禁（等价现 evaluateRemoteToolBlock：remoteDenyOutbound 时禁止飞书写类 lark 子命令 /
   // 微信主动出站）。定序先于预算暂停条目（现 :878 远程阻断先于 :929 预算门控）。
   {
@@ -285,39 +268,18 @@ export const DEFAULT_POLICY_RULES: PolicyRule[] = [
     reason: '命令涉及系统目录，需真人确认'
   },
   {
-    id: 'automation-script-path-unknown-deny',
-    when: 'invocation',
-    match: { lane: ['automation'], toolName: 'run_script', signals: ['script-path-extraction:unknown'], excludeSignals: ['invocation-facts-completeness:parse-failed'] },
-    denyClass: 'forbidden',
-    action: 'deny', locked: true, reason: '无人值守调用无法确认脚本访问路径'
-  },
-  {
     id: 'automation-script-permission-missing-deny',
     when: 'invocation',
-    match: { lane: ['automation'], toolName: 'run_script', signals: ['automation-script-permission:missing'], excludeSignals: ['invocation-facts-completeness:parse-failed'] },
+    match: { lane: ['automation'], toolName: 'run_script', signals: ['automation-script-permission:missing'] },
     denyClass: 'forbidden',
     action: 'deny', locked: true, reason: '定时任务未获得覆盖脚本工作目录和访问路径的 run_script 授权'
   },
   {
-    id: 'script-analysis-parse-failed-deny',
+    id: 'script-oversize-human-confirm',
     when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu', 'automation'], toolName: 'run_script', signals: ['invocation-facts-completeness:parse-failed'] },
-    denyClass: 'forbidden', action: 'deny', locked: true,
-    reason: '脚本解析失败，无法形成可复核事实，已拒绝执行'
-  },
-  {
-    id: 'script-analysis-incomplete-automation-deny',
-    when: 'invocation',
-    match: { lane: ['automation'], toolName: 'run_script', signals: ['invocation-facts-completeness:partial'], excludeSignals: ['invocation-facts-completeness:parse-failed', 'script-path-extraction:unknown'] },
-    denyClass: 'forbidden',
-    action: 'deny', locked: true, reason: '无人值守脚本内容分析不完整，已拒绝执行'
-  },
-  {
-    id: 'automation-unverified-script-language-deny',
-    when: 'invocation',
-    match: { lane: ['automation'], toolName: 'run_script', signals: ['script-language-analysis:unverified'] },
-    denyClass: 'forbidden',
-    action: 'deny', locked: true, reason: '无人值守调用不得执行未经完整内容分析的脚本语言'
+    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-oversize-for-auto-review'] },
+    action: 'confirm-every-time', locked: true, humanRequired: true,
+    reason: '脚本源码超出自动审核长度上限（8KB），不截断盲审，需真人确认'
   },
   {
     id: 'automation-sensitive-path-deny',
@@ -342,92 +304,6 @@ export const DEFAULT_POLICY_RULES: PolicyRule[] = [
     when: 'invocation', match: { lane: ['automation'], toolName: 'run_shell', signals: ['automation-shell-permission:missing'] },
     denyClass: 'forbidden',
     action: 'deny', locked: true, reason: '任务没有授予本地 Shell 命令权限'
-  },
-  {
-    id: 'script-sensitive-path-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['path-target:sensitive-file'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本涉及敏感位置，需真人确认'
-  },
-  {
-    id: 'script-system-dir-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['path-target:system-dir'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本涉及系统目录，需真人确认'
-  },
-  {
-    id: 'script-non-write-path-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-path-extraction:locked-path-review'], excludeSignals: ['script-path-extraction:write-target-only', 'im-script-network-review-candidate:complete'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本路径无法安全归类，需逐次真人确认'
-  },
-  {
-    id: 'script-path-unknown-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-dynamic-access'], excludeSignals: ['script-path-extraction:write-target-only', 'im-script-network-review-candidate:complete'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本路径提取不完整，需真人确认'
-  },
-  {
-    id: 'script-path-unclassified-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-path-extraction:unclassified'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本分析原因未分类，需真人确认'
-  },
-  {
-    id: 'script-dynamic-execution-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-path-extraction:dynamic-execution'], excludeSignals: ['script-path-extraction:write-target-only', 'im-script-network-review-candidate:complete'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本存在动态执行，需逐次真人确认'
-  },
-  {
-    id: 'script-unresolved-write-review',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-path-extraction:write-target-only'] },
-    action: 'ask', denyClass: 'insufficient-info', reason: '脚本写入目标无法静态确定，需要审查代码意图'
-  },
-  {
-    id: 'script-suspicious-path-unknown-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-finding:non-allow', 'script-path-extraction:unmodeled-call'], excludeSignals: ['im-script-network-review-candidate:complete'] },
-    action: 'confirm-every-time', locked: true, reason: '可疑脚本不允许记忆放行'
-  },
-  {
-    id: 'script-declared-path-scope-allow-desktop',
-    when: 'invocation',
-    match: { lane: ['desktop'], toolName: 'run_script', signals: ['clean', 'script-path-extraction:unknown', 'script-path-declaration-consistent'] },
-    action: 'allow',
-    configRequires: { config: 'allowDeclaredPathScopeScripts', equals: true },
-    reason: '脚本声明仅读工作目录且与分析交叉一致（设置开启后免确认）'
-  },
-  {
-    id: 'script-unresolved-origin-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-analysis:uncertainty:call-target-unresolved', 'script-path-extraction:unmodeled-call'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本调用来源无法静态确认，必须逐次由真人确认'
-  },
-  {
-    id: 'script-unmodeled-path-ask',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-path-extraction:unmodeled-call'], excludeSignals: ['script-analysis:uncertainty:call-target-unresolved'] },
-    action: 'ask', denyClass: 'insufficient-info', cacheableAsk: true, reason: '脚本含已定位来源的路径未建模调用；可选择仅在本会话信任相同脚本'
-  },
-  {
-    id: 'script-unverified-language-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-language-analysis:unverified'] },
-    action: 'confirm-every-time', locked: true, reason: '该脚本语言尚未接入完整内容安全分析，需真人确认'
-  },
-  {
-    id: 'script-analysis-uncertainty-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop'], toolName: 'run_script', signals: ['script-analysis:partial'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本调用来源无法静态确认，必须逐次由真人确认'
-  },
-  {
-    id: 'script-analysis-incomplete-confirm',
-    when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', signals: ['script-analysis:failed'] },
-    action: 'confirm-every-time', locked: true, reason: '脚本内容分析不完整，必须由真人逐次确认'
   },
 
   // ===== 第 4 步段：auto-evaluator（自动审批器入口）=====
@@ -486,56 +362,14 @@ export const DEFAULT_POLICY_RULES: PolicyRule[] = [
     action: 'allow',
     reason: '工作目录外的只读访问免确认'
   },
-  // Policy stage: findings facts map to these stable rules; network-api and native-code-load
-  // have explicit rules, while other non-allow classes use the generic review rule below.
-  // Keep toolName scoped so script findings cannot affect browser / run_shell network policy.
+  // 无沙箱过渡期脚本统一审阅（D-1=甲：标准档交审批 Agent 审完整源码 ≤ 8KB，严格档人工确认）
   {
-    id: 'script-network-ask-desktop',
+    id: 'script-review',
     when: 'invocation',
-    match: { lane: ['desktop'], toolName: 'run_script', signals: ['script-finding:network-api'] },
+    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script' },
     denyClass: 'insufficient-info',
     action: 'ask',
-    reason: '桌面执行含网络访问的脚本需确认'
-  },
-  {
-    id: 'script-finding-review',
-    when: 'invocation',
-    match: {
-      lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script',
-      signals: ['script-finding:non-allow'], excludeSignals: ['script-path-extraction:write-target-only', 'script-finding:network-api']
-    },
-    denyClass: 'insufficient-info',
-    action: 'ask', reason: '脚本发现类别需要策略审查'
-  },
-  // 远程完整性或调用行为存在 uncertainty 时逐次真人确认；稳定 ID 保留给 floor/resolver/custom profile。
-  {
-    id: 'script-uncertified-ask-remote',
-    when: 'invocation',
-    match: { lane: ['wechat', 'feishu'], toolName: 'run_script', signals: [
-      'script-analysis:uncertainty', 'script-analysis:partial'
-    ], excludeSignals: ['im-script-network-review-candidate:complete'] },
-    denyClass: 'insufficient-info',
-    action: 'ask',
-    locked: true,
-    reason: '远程脚本分析不完整或存在未确认行为，需逐次真人确认'
-  },
-  // 远程完整 clean 脚本：消费 remoteScriptRequiresConfirm 配置（迁移门控语义）
-  {
-    id: 'script-clean-certified-remote',
-    when: 'invocation',
-    match: { lane: ['wechat', 'feishu'], toolName: 'run_script', signals: ['script-analysis:complete'], excludeSignals: ['script-finding:non-allow', 'script-analysis:uncertainty', 'script-analysis:partial', 'script-analysis:failed', 'invocation-facts-completeness:partial', 'invocation-facts-completeness:missing'] },
-    denyClass: 'insufficient-info',
-    action: 'ask',
-    askUnless: { config: 'remoteScriptRequiresConfirm', equals: false, andMigrationComplete: true },
-    reason: '远程完整且无需策略处置的脚本按 remoteScriptRequiresConfirm 配置决定是否确认（默认确认）'
-  },
-  // 桌面 clean 脚本免确认
-  {
-    id: 'script-clean-allow-desktop',
-    when: 'invocation',
-    match: { lane: ['desktop'], toolName: 'run_script', signals: ['script-analysis:complete'], excludeSignals: ['script-finding:non-allow', 'script-analysis:uncertainty', 'script-analysis:partial', 'script-analysis:failed', 'invocation-facts-completeness:partial', 'invocation-facts-completeness:missing', 'extraction-failed'] },
-    action: 'allow',
-    reason: '桌面无需策略处置的完整脚本免确认直接执行'
+    reason: '未沙箱化脚本执行需审阅完整源码后放行'
   },
   // ===== 规范条目结束 =====
 

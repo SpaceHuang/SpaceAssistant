@@ -3,7 +3,7 @@ import { decide } from '../../src/shared/policy/policyEngine'
 import { DEFAULT_POLICY_RULES } from '../../src/shared/policy/defaultRules'
 import type { DecisionCacheView, EnvFacts, ExecutionContext, PolicyEngineDeps } from '../../src/shared/confirmation/types'
 import { runExtractors } from './extractors/runExtractors'
-import { normalizeShellSignature } from './extractors/commandSequenceExtractor'
+import { normalizeShellSignature } from '../shell/shellQuickClassifier'
 
 const env: EnvFacts = { os: 'win32', workDir: 'C:\\work', sensitivePaths: [] }
 const shellDescriptor = {

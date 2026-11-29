@@ -277,16 +277,16 @@ describe('legacy IM policy migration at startup', () => {
     setConfigValue(db, 'config.wechat', JSON.stringify({ enabled: true, remoteEnabled: true }))
     const conn = getDbConnection(db)
     commitImPolicySnapshot(conn, { policyBehaviorVersion: 'im-v1.6', snapshot: {
-      selectedPackage: 'custom', ruleOverrides: { 'remote-shell-disabled': 'ask' }, disabledRuleIds: ['remote-shell-disabled', 'script-network-deny-remote']
+      selectedPackage: 'custom', ruleOverrides: { 'remote-shell-disabled': 'ask' }, disabledRuleIds: ['remote-shell-disabled', 'mcp-tool-ask']
     }, updatedAt: 1, eventId: 'disabled-migration-seed' })
 
     ensureImPolicySnapshotAtStartup(db)
 
     const snapshot = readImPolicySnapshot(conn, { supportedBehaviorVersions: ['im-v1.6', 'im-standard-v2'] })
     expect(snapshot.snapshot.ruleOverrides).toMatchObject({
-      'remote-shell-disabled': 'allow', 'script-network-deny-remote': 'allow'
+      'remote-shell-disabled': 'allow', 'mcp-tool-ask': 'allow'
     })
-    expect(snapshot.snapshot.migratedLegacyDisabledRuleIds).toEqual(['remote-shell-disabled', 'script-network-deny-remote'])
+    expect(snapshot.snapshot.migratedLegacyDisabledRuleIds).toEqual(['remote-shell-disabled', 'mcp-tool-ask'])
     expect(snapshot.snapshot.disabledRuleIds).toEqual([])
     expect(JSON.parse(getConfigValue(db, 'config.disabledPolicyRuleIds') ?? '[]')).toEqual([])
     db.close()

@@ -47,7 +47,7 @@ const IM_ACTION_MATRIX: Record<ImPolicyPackage, Record<AdjustableScenario, ImPol
     'unknown-write-execute': 'auto-evaluator', outbound: 'ask'
   },
   loose: {
-    'ordinary-read': 'allow', 'low-risk-create': 'allow', 'low-risk-edit': 'allow', 'ordinary-navigation': 'allow', 'public-search': 'allow', 'mcp-execution': 'ask', 'time-query': 'allow', 'certified-clean-script': 'allow', 'ordinary-browser-action': 'ask', 'low-risk-feishu-write': 'ask', 'overwrite-delete': 'ask',
+    'ordinary-read': 'allow', 'low-risk-create': 'allow', 'low-risk-edit': 'allow', 'ordinary-navigation': 'allow', 'public-search': 'allow', 'mcp-execution': 'ask', 'time-query': 'allow', 'certified-clean-script': 'ask', 'ordinary-browser-action': 'ask', 'low-risk-feishu-write': 'ask', 'overwrite-delete': 'ask',
     'unknown-write-execute': 'ask', outbound: 'ask'
   },
   custom: {
@@ -70,7 +70,7 @@ const IM_SCENARIO_BY_RULE_ID: Readonly<Record<string, ImPolicyScenario>> = {
   'im-low-risk-edit': 'low-risk-edit',
   'im-write-sensitive-path-confirm': 'human-required',
   'im-write-ask': 'unknown-write-execute',
-  'script-unmodeled-path-ask': 'unknown-write-execute',
+  'script-review': 'certified-clean-script',
   'browser-act-ask-remote': 'ordinary-browser-action',
   'browser-navigate-ask-remote': 'ordinary-navigation',
   'im-mcp-public-read-review': 'public-search',
@@ -79,8 +79,7 @@ const IM_SCENARIO_BY_RULE_ID: Readonly<Record<string, ImPolicyScenario>> = {
   'im-lark-low-write-review': 'low-risk-feishu-write',
   'im-lark-message-self-review': 'low-risk-feishu-write',
   'im-lark-message-direct-review': 'low-risk-feishu-write',
-  'im-time-query-review': 'time-query',
-  'script-clean-certified-remote': 'certified-clean-script'
+  'im-time-query-review': 'time-query'
 }
 
 /** Map a shared IM rule to the package's effective action; locked and custom rules remain explicit. */

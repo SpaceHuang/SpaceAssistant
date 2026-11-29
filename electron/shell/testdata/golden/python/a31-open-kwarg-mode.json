@@ -1,8 +1,0 @@
-{
-  "id": "a31-open-kwarg-mode",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A8"
-  ],
-  "coverage": "complete"
-}

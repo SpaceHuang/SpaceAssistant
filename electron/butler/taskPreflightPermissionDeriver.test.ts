@@ -1,5 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest'
-import { scriptParserService } from '../shell/scriptParserService'
+import { describe, expect, it } from 'vitest'
 import { deriveTaskPreflightPermissions } from './taskPreflightPermissionDeriver'
 import type { TaskPreflightMockTraceItem } from './taskPreflightMockRunner'
 import type { TaskPathFacts } from './taskPathFacts'
@@ -22,8 +21,6 @@ const call = (toolName: string, input: unknown, dispatch: TaskPreflightMockTrace
 })
 
 describe('deriveTaskPreflightPermissions', () => {
-  beforeAll(async () => { await scriptParserService.ensureInitialized() })
-
   it('derives exact Shell arguments and host-selected cwd plus concrete grep, script, and MCP scopes', () => {
     const mcpName = 'mcp_issues_search_ab12cd34'
     const requirements = deriveTaskPreflightPermissions({

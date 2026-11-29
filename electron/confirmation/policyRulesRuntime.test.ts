@@ -256,7 +256,7 @@ describe('policyRulesRuntime（套餐/覆盖运行时装配）', () => {
 
   it('启动迁移后 desktop snapshot 以 allow override 表达旧 disabled 并清空旧值', () => {
     const d = db()
-    const disabledId = 'script-network-ask-desktop'
+    const disabledId = 'mcp-tool-ask'
     writeDisabledPolicyRuleIds(d, [disabledId])
     commitDesktopPolicySnapshot(getDbConnection(d), {
       expectedRevision: 0, policyBehaviorVersion: 'desktop-v1', snapshot: { selectedPackage: 'custom', ruleOverrides: {} },

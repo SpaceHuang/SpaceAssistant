@@ -1,8 +1,0 @@
-{
-  "id": "a29-open-absolute-write",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A7"
-  ],
-  "coverage": "complete"
-}
