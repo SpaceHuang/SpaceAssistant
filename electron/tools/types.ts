@@ -151,10 +151,8 @@ export interface ToolExecutionContext {
   requestLocale?: string
   /** 本次请求的执行 lane；toolkit 能力的 lane 校验用（评审 S2） */
   lane?: string
-  readExecutionPermit?: import('../confirmation/readExecutionPermit').ReadExecutionPermit
-  /** 主进程从当前 session 元数据复核用户目录授权，执行时不可只信任 permit 快照。 */
-  isSessionDirectoryGrantActive?: (grant: NonNullable<NonNullable<ToolExecutionContext['readExecutionPermit']>['targets'][number]['directoryGrant']>) => boolean
-  writeExecutionPermit?: import('../confirmation/writeExecutionPermit').WriteExecutionPermit
+  /** 门控放行时传递的轻量目标路径范围与自动化输出授权（替代重型 Read/WriteExecutionPermit）。 */
+  approvedPathScope?: import('../pathSecurity').ApprovedPathScope
 }
 
 import type { BrowserDependencyToolError } from '../../src/shared/browserTypes'

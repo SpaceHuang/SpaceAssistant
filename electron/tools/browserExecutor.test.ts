@@ -53,9 +53,8 @@ import { RateLimitRejectedError, RateLimitWaitTimeoutError } from '../browser/ra
 import { browserExecutor } from './browserExecutor'
 import { createBrowserRegisteredTool } from './browserRegisteredTool'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
@@ -335,15 +334,13 @@ describe('browserExecutor', () => {
     })
     const requestId = 'browser-hosted-revoke'
     const invocationId = 'browser-hosted-invocation'
-    const turnId = 'browser-hosted-turn'
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const permits = new InMemorySafetyPermitStore()
+    const turnId = 'browser-hosted-turn'    const permits = new InMemoryExecutionPermitStore()
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest(requestId, 'desktop', turnId)
     const registry = new TypedToolRegistry()
     registry.register(createBrowserRegisteredTool(browserExecutor))
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission, toolRevocations: revocations,
+      requestId, turnId, registry, permits, toolRevocations: revocations,
       createExecutionContext: (call) => ({
         ...baseCtx({ requestId, toolUseId: call.toolCallId, sessionId: 'browser-hosted-session' }),
         ...(action === 'act' ? { approvedBrowserPageIdentity: createHash('sha256').update('https://example.com').digest('hex') } : {}),
@@ -395,7 +392,7 @@ describe('browserExecutor', () => {
       : { status: 'cancelled' } })
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch' }) }))
     expect(providerCalls).toBe(1)
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     expect(mockCloseSession).toHaveBeenCalledWith('browser-hosted-session')
   }, 10_000)
 

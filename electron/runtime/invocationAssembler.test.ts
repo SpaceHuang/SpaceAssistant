@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { markAgentSdkSafetyDecisionConfirmed } from '../confirmation/agentSdkSafetyPolicy'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
 import { DEFAULT_BROWSER_CONFIG, DEFAULT_TOOLS_CONFIG, DEFAULT_WIKI_CONFIG } from '../../src/shared/domainTypes'
 import { createBuiltinToolRegistry } from '../tools/builtinExecutors'
@@ -1027,7 +1027,7 @@ describe('assembleInvocation runtime tool revocation adapter', () => {
       input: { path: 'new.md', content: 'reviewed content' } }
     const capabilities = new CapabilityRegistry()
     capabilities.define(call.invocationId, ['write_file'])
-    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: composed.policy })
+    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: composed.policy })
     try {
       const initial = await composed.registeredTools.prepareTool(call, { kind: 'initial' })
       const decision = await safetyGate.evaluate(initial)
@@ -1415,7 +1415,7 @@ describe('assembleInvocation runtime tool revocation adapter', () => {
       const initialBinding = await registered.prepareTool(call, { kind: 'initial' })
       const capabilities = new CapabilityRegistry()
       capabilities.define(call.invocationId, [toolName])
-      const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+      const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
       await expect(safetyGate.evaluate(initialBinding)).resolves.toMatchObject({ kind: 'ask', reasonCode: 'default-write-execute-ask' })
       markAgentSdkSafetyDecisionConfirmed(policy, initialBinding)
       await fs.rename(targetPath, `${targetPath}.approved`)
@@ -1773,7 +1773,7 @@ describe('assembleInvocation runtime tool revocation adapter', () => {
       const binding = await registered.prepareTool(call, { kind: 'initial' })
       const capabilities = new CapabilityRegistry()
       capabilities.define(requestId, ['write_file'])
-      const gate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+      const gate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
       const decision = await gate.evaluate(binding)
       expect(decision).toMatchObject({ kind: 'ask', answerer: 'user' })
       if (decision.kind !== 'ask') throw new Error('EXPECTED_CONFIRMATION_WHILE_ASYNC_GATE_DISABLED')
@@ -1993,7 +1993,7 @@ describe('assembleInvocation runtime tool revocation adapter', () => {
     const binding = await registered.prepareTool(call, { kind: 'initial' })
     const capabilities = new CapabilityRegistry()
     capabilities.define(requestId, ['browser'])
-    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
     const gateDecision = await safetyGate.evaluate(binding)
     expect(gateDecision).toMatchObject({ kind: 'ask', reasonCode: 'browser-navigate-ask-desktop' })
     if (gateDecision.kind !== 'ask') throw new Error('EXPECTED_BROWSER_NAVIGATE_CONFIRMATION')
@@ -2046,7 +2046,7 @@ describe('assembleInvocation runtime tool revocation adapter', () => {
       const binding = await registered.prepareTool(call, { kind: 'initial' })
       const capabilities = new CapabilityRegistry()
       capabilities.define('im-test-auto-review', ['write_file'])
-      const gate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+      const gate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
       const decision = await gate.evaluate(binding)
       expect(decision).toMatchObject({ kind: 'ask', answerer: 'agent' })
       if (decision.kind !== 'ask') throw new Error('EXPECTED_AGENT_AUTO_REVIEW_CANDIDATE')
@@ -2107,7 +2107,7 @@ describe('assembleInvocation runtime tool revocation adapter', () => {
     const binding = await registered.prepareTool(call, { kind: 'initial' })
     const capabilities = new CapabilityRegistry()
     capabilities.define(requestId, ['browser'])
-    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
     await expect(safetyGate.evaluate(binding)).resolves.toMatchObject({ kind: 'ask', reasonCode: 'browser-navigate-ask-desktop' })
 
     markAgentSdkSafetyDecisionConfirmed(policy, binding, 'agent')
@@ -2223,7 +2223,6 @@ describe('assembleInvocation runtime tool revocation adapter', () => {
       toolsConfig: DEFAULT_TOOLS_CONFIG, workDir: '/tmp', userDataDir: '/tmp', getApiKey: async () => 'test-key',
       emitFactEvent: vi.fn(), emitSessionEvent: vi.fn()
     })
-    expect(ports.executionAdmission).toBe(runtime.executionAdmission)
     expect(ports.safetyPermits).toBe(runtime.safetyPermits)
   })
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EnvFacts } from '../../../src/shared/confirmation/types'
-import { classifyPath, classifyPathWithSymlink } from './pathClassifier'
+import { classifyPath, classifyPathWithSymlink } from '../../pathSecurity'
 import { extractBrowserSignals } from './browserDomainExtractor'
 import { extractOutboundTarget, extractLarkSubcommand } from './outboundExtractors'
 import { runExtractors } from './runExtractors'

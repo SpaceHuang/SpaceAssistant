@@ -21,7 +21,6 @@ import { McpConcurrencyGate } from './mcpToolExecutor'
 import { createRegisteredMcpTool } from './registeredMcpTool'
 import { executeRegisteredTool } from '../tools/toolInvocationCoordinator'
 import { createPermitBoundCoordinatorDispatch } from '../tools/permitBoundCoordinatorDispatch'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { McpConnectionManager } from './mcpConnectionManager'
 import { rejectPendingConfirmsForToolAcrossLanes, waitForToolConfirm } from '../toolConfirmRegistry'
 
@@ -445,9 +444,7 @@ describe('mcp IPC handlers', () => {
       servers: [makeInput({ id: profileId, name: 'Claimed revocation', enabled: true, enabledToolNames: [toolName] })]
     })
     registerToolRevocationRequest(requestId, lane, 'mcp-claimed-delete-turn')
-    const revocations = getDefaultAgentRuntime().toolRevocations
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    let enteredExecutor!: () => void
+    const revocations = getDefaultAgentRuntime().toolRevocations    let enteredExecutor!: () => void
     const atExecutor = new Promise<void>((resolve) => { enteredExecutor = resolve })
     let observedSignal: AbortSignal | undefined
     const executor = vi.fn(async (_input: Record<string, unknown>, context: { signal: AbortSignal }) => {
@@ -466,9 +463,7 @@ describe('mcp IPC handlers', () => {
       isAllowed: () => !revocations.isToolRevoked(requestId, toolName),
       recheck: async () => ({ allowed: true, authorizationVersion: 'mcp-rule-v1', targetVersion: 'mcp-target-v1', factsHash: 'mcp-facts-v1' }),
       safetyPolicy: { evaluate: async () => ({ kind: 'allow' as const, authorizationVersion: 'mcp-rule-v1' }) },
-      toolRevocations: revocations,
-      admission
-    })
+      toolRevocations: revocations,    })
     const signal = new AbortController().signal
     const execution = executeRegisteredTool(registered, input, {
       requestId, toolUseId, signal, executionContext: { lane } as never
@@ -482,7 +477,7 @@ describe('mcp IPC handlers', () => {
       expect(observedSignal?.aborted).toBe(true)
       await expect(execution).rejects.toThrow()
       expect(executor).toHaveBeenCalledOnce()
-      expect(admission.activeLeaseCount(requestId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId)).toBe(0)
     } finally {
       clearToolRevocationRequest(requestId)
     }
@@ -496,9 +491,7 @@ describe('mcp IPC handlers', () => {
     const server = makeInput({ id: profileId, name: 'Claimed allowlist revocation', enabled: true, enabledToolNames: [toolName] })
     await handlers['mcp:save-profiles']!(null, { servers: [server] })
     registerToolRevocationRequest(requestId, lane, 'mcp-claimed-allowlist-turn')
-    const revocations = getDefaultAgentRuntime().toolRevocations
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    let enteredExecutor!: () => void
+    const revocations = getDefaultAgentRuntime().toolRevocations    let enteredExecutor!: () => void
     const atExecutor = new Promise<void>((resolve) => { enteredExecutor = resolve })
     let observedSignal: AbortSignal | undefined
     const executor = vi.fn(async (_input: Record<string, unknown>, context: { signal: AbortSignal }) => {
@@ -517,9 +510,7 @@ describe('mcp IPC handlers', () => {
       isAllowed: () => !revocations.isToolRevoked(requestId, toolName),
       recheck: async () => ({ allowed: true, authorizationVersion: 'mcp-rule-v1', targetVersion: 'mcp-target-v1', factsHash: 'mcp-facts-v1' }),
       safetyPolicy: { evaluate: async () => ({ kind: 'allow' as const, authorizationVersion: 'mcp-rule-v1' }) },
-      toolRevocations: revocations,
-      admission
-    })
+      toolRevocations: revocations,    })
     const execution = executeRegisteredTool(registered, input, {
       requestId, toolUseId, signal: new AbortController().signal, executionContext: { lane } as never
     }, { confirm: async () => true, dispatch })
@@ -532,7 +523,7 @@ describe('mcp IPC handlers', () => {
       expect(observedSignal?.aborted).toBe(true)
       await expect(execution).rejects.toThrow()
       expect(executor).toHaveBeenCalledOnce()
-      expect(admission.activeLeaseCount(requestId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId)).toBe(0)
     } finally {
       clearToolRevocationRequest(requestId)
     }
@@ -549,9 +540,7 @@ describe('mcp IPC handlers', () => {
     })
     await handlers['mcp:save-profiles']!(null, { servers: [server] })
     registerToolRevocationRequest(requestId, lane, 'mcp-endpoint-change-turn')
-    const revocations = getDefaultAgentRuntime().toolRevocations
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    let enteredExecutor!: () => void
+    const revocations = getDefaultAgentRuntime().toolRevocations    let enteredExecutor!: () => void
     const atExecutor = new Promise<void>((resolve) => { enteredExecutor = resolve })
     let observedSignal: AbortSignal | undefined
     const executor = vi.fn(async (_input: Record<string, unknown>, context: { signal: AbortSignal }) => {
@@ -570,9 +559,7 @@ describe('mcp IPC handlers', () => {
       isAllowed: () => !revocations.isToolRevoked(requestId, toolName),
       recheck: async () => ({ allowed: true, authorizationVersion: 'mcp-rule-v1', targetVersion: 'mcp-target-v1', factsHash: 'mcp-facts-v1' }),
       safetyPolicy: { evaluate: async () => ({ kind: 'allow' as const, authorizationVersion: 'mcp-rule-v1' }) },
-      toolRevocations: revocations,
-      admission
-    })
+      toolRevocations: revocations,    })
     const execution = executeRegisteredTool(registered, input, {
       requestId, toolUseId, signal: new AbortController().signal, executionContext: { lane } as never
     }, { confirm: async () => true, dispatch })
@@ -585,7 +572,7 @@ describe('mcp IPC handlers', () => {
       expect(observedSignal?.aborted).toBe(true)
       await expect(execution).rejects.toThrow()
       expect(executor).toHaveBeenCalledOnce()
-      expect(admission.activeLeaseCount(requestId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId)).toBe(0)
       expect((await handlers['mcp:list']!(null) as { servers: Array<{ enabledToolNames: string[] }> }).servers[0]?.enabledToolNames).toContain(toolName)
     } finally {
       clearToolRevocationRequest(requestId)
@@ -686,9 +673,7 @@ describe('mcp IPC handlers', () => {
     await setSecret(db, profileId, 'access-token', 'old-access')
     await setSecret(db, profileId, 'refresh-token', 'old-refresh')
     registerToolRevocationRequest(requestId, 'desktop', 'mcp-oauth-refresh-turn')
-    const runtime = getDefaultAgentRuntime()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    let enteredExecutor!: () => void
+    const runtime = getDefaultAgentRuntime()    let enteredExecutor!: () => void
     const atExecutor = new Promise<void>((resolve) => { enteredExecutor = resolve })
     let observedSignal: AbortSignal | undefined
     const executor = vi.fn(async (_input: Record<string, unknown>, context: { signal: AbortSignal }) => {
@@ -732,7 +717,7 @@ describe('mcp IPC handlers', () => {
       expect(runtime.toolRevocations.isToolRevoked(requestId, toolName)).toBe(true)
       expect(observedSignal?.aborted).toBe(true)
       await expect(execution).rejects.toMatchObject({ name: 'ToolExecutionAfterDispatchError' })
-      expect(admission.activeLeaseCount(requestId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId)).toBe(0)
     } finally {
       clearToolRevocationRequest(requestId)
       connect.mockRestore()

@@ -58,7 +58,7 @@ import { createAgentSdkSafetyPolicy, createAgentSdkStructuralPermitHandoff, mark
 import { createAgentSdkConfirmationPort, mapAgentSdkConfirmationOutcome } from '../confirmation/agentSdkConfirmationPort'
 import { registerActiveAgentToolCancellation } from '../activeAgentToolCancellation'
 import type { GateConfirmationContext } from '../confirmation/agentSdkConfirmationPort'
-import type { PermitBinding } from '../../packages/agent-sdk/src/safetyPermit'
+import type { PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import type { ToolCallGateArgs } from '../confirmation/toolCallGate'
 import { createRegisteredAgentTurnTools } from '../tools/registeredAgentTurnTools'
 import { RunShellPlanError } from '../tools/runShellPlan'
@@ -1066,7 +1066,6 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
         turnId,
         registry: input.registry ?? runtime.builtinRegistry as unknown as import('../tools/plannedToolRegistry').TypedToolRegistry,
         permits: runtime.safetyPermits,
-        admission: runtime.executionAdmission,
         createExecutionContext,
         refreshExecutionContext,
         resolveAuthorizationVersion: (_call, stage) => stage.kind === 'initial'
@@ -1407,7 +1406,6 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
         ...(input.resolveRegisteredToolName ? { resolveRegisteredToolName: input.resolveRegisteredToolName } : {}),
         capabilities,
         permits: runtime.safetyPermits,
-        admission: runtime.executionAdmission,
         safetyGate,
         history,
         ...(input.contextProjectionCommitter ?? materials.contextProjectionCommitter ? { contextProjectionCommitter: input.contextProjectionCommitter ?? materials.contextProjectionCommitter } : {}),
@@ -1754,9 +1752,6 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
           getRegisteredTool: (name: string) => runtime.builtinRegistry.get(name)
         }
       } catch { return undefined }
-    })(),
-    executionAdmission: (() => {
-      try { return getDefaultAgentRuntime().executionAdmission } catch { return undefined }
     })(),
     safetyPermits: (() => {
       try { return getDefaultAgentRuntime().safetyPermits } catch { return undefined }

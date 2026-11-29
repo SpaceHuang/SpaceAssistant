@@ -6,11 +6,10 @@ import type {
 } from '../../../src/shared/confirmation/types'
 import { CONFIRMATION_LABELS } from '../../../src/shared/confirmation/labels'
 import { classifyShellCommand, normalizeShellSignature } from '../../shell/shellQuickClassifier'
-import { buildPathSignal } from './pathClassifier'
+import { buildPathSignal, probeReadPathFact, type ReadPathFact } from '../../pathSecurity'
 import { extractBrowserSignals } from './browserDomainExtractor'
 import { extractOutboundTarget, extractLarkSubcommand } from './outboundExtractors'
 import { extractToolkitCapability } from './toolkitCapabilityExtractor'
-import { probeReadPathFact, type ReadPathFact } from './readPathFacts'
 import { extractPathField } from '../../toolPathField'
 
 /** 主要工具专用的提取器（映射 descriptor.extractors 里声明的 id 到实际实现）。 */

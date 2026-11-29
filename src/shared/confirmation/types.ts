@@ -13,6 +13,7 @@ import type { AutomationTaskAuthorizationRecord } from '../automationTaskTypes'
 
 // ===== 动作类别 / 风险等级 =====
 export type ActionClass = 'read' | 'write' | 'execute' | 'outbound'
+export type ExecutionVetoFailureClass = 'input' | 'mechanism' | 'environment' | 'integration-violation'
 /** 与 domainTypes.ToolRiskLevel 结构一致（均为 'low' | 'medium' | 'high'）。 */
 export type RiskLevel = 'low' | 'medium' | 'high'
 
@@ -711,7 +712,7 @@ export interface SecurityAuditEvent {
   /** 脱敏后的事实关联 id；路径事实不得把原始路径直接写入该字段。 */
   factId?: string
   pathZone?: PathZone
-  failureClass?: import('../security/executionAuthorizationCheck').ExecutionVetoFailureClass
+  failureClass?: ExecutionVetoFailureClass
   caseId?: string
   toolName?: string
   actionClass?: ActionClass

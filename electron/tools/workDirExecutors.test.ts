@@ -9,7 +9,6 @@ import { listWorkDirsExecutor, switchWorkDirExecutor } from './workDirExecutors'
 import { createSwitchWorkDirRegisteredTool } from './workDirRegisteredTools'
 import { executeRegisteredTool } from './toolInvocationCoordinator'
 import { createPermitBoundCoordinatorDispatch } from './permitBoundCoordinatorDispatch'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { ToolRevocationRegistry } from '../toolRevocationRegistry'
 import type { ToolExecutionContext } from './types'
 import {

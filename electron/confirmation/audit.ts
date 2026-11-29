@@ -71,7 +71,7 @@ export function recordPolicyExecutionVeto(input: {
   decisionRuleId?: string
   factId?: string
   pathZone?: import('../../src/shared/confirmation/types').PathZone
-  failureClass: import('../../src/shared/security/executionAuthorizationCheck').ExecutionVetoFailureClass
+  failureClass: import('../../src/shared/confirmation/types').ExecutionVetoFailureClass
   caseId: string
   invariantId?: string
 }): void {

@@ -2,7 +2,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { describe, expect, it, vi } from 'vitest'
-import { classifyReadPathZone, probeReadPathFact } from './readPathFacts'
+import { classifyReadPathZone, probeReadPathFact } from '../../pathSecurity'
 import { runExtractorsWithReadPathFact } from './runExtractors'
 import { canCreateSymlinks } from '../../../src/test/symlinkCapability'
 

@@ -17,15 +17,11 @@ import {
   SafeAtomicWriteUncertainError,
   type FileIdentity
 } from '../safeAtomicWrite'
-import { resolveReadPermitTarget } from '../confirmation/readPermitExecutor'
 import { recordPolicyExecutionVeto } from '../confirmation/audit'
-import { readDirectoryBoundToIdentity } from '../confirmation/directoryHandleReader'
-import { validateWriteExecutionPermit } from '../confirmation/writeExecutionPermit'
-import { resolvePermittedWriteTarget } from '../confirmation/writePermitExecutor'
 import { resolveWikiMount } from '../wiki/wikiMount'
 import { acquireWikiWriteMutex } from '../wiki/wikiWriteMutex'
 import { notifyFileTreeChanged } from '../fileTreeSyncNotify'
-import { classifyWriteTargetScope } from '../confirmation/extractors/writePathFacts'
+import { classifyWriteTargetScope, isSensitivePath, probeReadPathFact, resolveSafeReadPath, validateAutomationOutputWriteTarget } from '../pathSecurity'
 import type { ToolExecutor, ToolExecutionContext, ToolExecutorResult } from './types'
 import { sanitizeToolOutput, sanitizeToolOutputText, toToolUserError } from './toolUserErrors'
 import {
@@ -55,19 +51,14 @@ import { normalizeGrepArgs } from './grepArgs'
 import type { GrepExecArgs } from './grepArgs'
 export { normalizeGrepArgs, validateGrepInput } from './grepArgs'
 export type { GrepExecArgs, GrepNormalizeResult } from './grepArgs'
-import { probeReadPathFact } from '../confirmation/extractors/readPathFacts'
-import { buildReadExecutionPermit } from '../confirmation/readExecutionPermit'
 import { WIKI_VOCABULARY_PREFIX, DEFAULT_WIKI_ROOT_DIRNAME } from '../../src/shared/wikiConstants'
-import { isSensitivePath } from '../shell/shellSensitivePaths'
 import { runLarkCliExecutor } from './runLarkCliExecutor'
 import { readFeishuAttachmentExecutor } from './readFeishuAttachmentExecutor'
 import { wechatReplyExecutor, wechatSendExecutor } from './wechatExecutors'
 import { browserExecutor } from './browserExecutor'
-import { TypedToolRegistry } from './plannedToolRegistry'
+import { defineDirectTool, TypedToolRegistry } from './plannedToolRegistry'
 import { runShellRegisteredTool } from './runShellRegisteredTool'
 import { createRunScriptRegisteredTool } from './runScriptRegisteredTool'
-import { createReadRegisteredTools } from './readRegisteredTools'
-import { createWriteFileRegisteredTools } from './writeFileRegisteredTools'
 import { createSwitchWorkDirRegisteredTool } from './workDirRegisteredTools'
 import { createSwitchSessionRegisteredTool } from './remoteSessionRegisteredTools'
 import { createBrowserRegisteredTool } from './browserRegisteredTool'
@@ -324,8 +315,54 @@ function degradedFsReadResult(e: unknown, action: '读取' | '读取目录' | '�
   }
 }
 
-function readIdentityMatches(stat: Pick<Awaited<ReturnType<Awaited<ReturnType<typeof fs.open>>['stat']>>, 'dev' | 'ino' | 'mode' | 'size' | 'mtimeMs'>, identity: NonNullable<NonNullable<ToolExecutionContext['readExecutionPermit']>['targets'][number]['identity']>): boolean {
-  return stat.dev === identity.dev && stat.ino === identity.ino && stat.mode === identity.mode && stat.size === identity.size && stat.mtimeMs === identity.mtimeMs
+async function resolveReadTargetWithBoundary(
+  toolName: 'read_file' | 'list_directory' | 'grep',
+  input: Record<string, unknown>,
+  ctx: ToolExecutionContext
+): Promise<
+  | { ok: true; path: string; targetKind: 'file' | 'directory' | 'missing'; vocabularyPath?: string; scopeBase?: string }
+  | { ok: false; caseId: string; failureClass: 'input' | 'mechanism' | 'environment' | 'integration-violation' }
+> {
+  const rawPath = extractPathField(input) ?? (toolName === 'list_directory' || toolName === 'grep' ? '.' : undefined)
+  if (!rawPath) return { ok: false, caseId: 'read-path-missing', failureClass: 'input' }
+  if (ctx.approvedPathScope) {
+    const scope = ctx.approvedPathScope
+    if (scope.vocabularyPath && ctx.wikiConfig) {
+      const resolution = resolveWikiMount(ctx.workDir, ctx.wikiConfig, ctx.userDataDir, scope.vocabularyPath)
+      if (!resolution.mounted) return { ok: false, caseId: 'wiki-mount-consistency-mismatch', failureClass: 'mechanism' }
+    }
+    const kind = scope.targetKind === 'directory' ? 'directory' : scope.targetKind === 'missing' ? 'missing' : 'file'
+    return {
+      ok: true,
+      path: scope.normalizedPath,
+      targetKind: kind,
+      ...(scope.vocabularyPath ? { vocabularyPath: scope.vocabularyPath } : {}),
+      ...(scope.scopeBase ? { scopeBase: scope.scopeBase } : {})
+    }
+  }
+  const mount = ctx.wikiConfig ? resolveWikiMount(ctx.workDir, ctx.wikiConfig, ctx.userDataDir, rawPath) : undefined
+  const base = mount?.mounted ? mount.realBase : ctx.workDir
+  const rel = mount?.mounted ? mount.realRel : rawPath
+  try {
+    const resolved = await resolveSafeReadPath(base, rel)
+    const st = await fs.stat(resolved)
+    return {
+      ok: true,
+      path: resolved,
+      targetKind: st.isDirectory() ? 'directory' : 'file',
+      ...(mount?.mounted ? { vocabularyPath: mount.vocabularyPath, scopeBase: mount.realBase } : {})
+    }
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+    if (code === 'ENOENT') {
+      const candidate = path.resolve(base, rel)
+      const relCheck = path.relative(path.resolve(base), candidate)
+      if (!relCheck.startsWith('..') && !path.isAbsolute(relCheck)) {
+        return { ok: true, path: candidate, targetKind: 'missing' }
+      }
+    }
+    return { ok: false, caseId: 'read-path-boundary-rejected', failureClass: 'environment' }
+  }
 }
 
 /**
@@ -354,40 +391,26 @@ export const readFileExecutor: ToolExecutor = {
     }
     ctx.sendProgress('reading', '正在读取文件...')
     const { signal: op, dispose } = combineUserAbortAndTimeout(ctx.signal)
+    if (op.aborted) {
+      dispose()
+      return { success: false, error: '用户取消执行', duration: Date.now() - started }
+    }
     try {
-      const permitted = await resolveReadPermitTarget('read_file', input, ctx)
-      if (!permitted.ok) return { success: false, error: permitted.caseId === 'read-permit-missing' ? '读取许可缺失，未执行读取' : '读取许可校验失败', diagnostic: { caseId: permitted.caseId, retryable: false, category: permitted.failureClass, ...(permitted.factId ? { factId: permitted.factId } : {}) }, duration: Date.now() - started }
+      const permitted = await resolveReadTargetWithBoundary('read_file', input, ctx)
+      if (!permitted.ok) return { success: false, error: '读取路径边界校验失败', diagnostic: { caseId: permitted.caseId, retryable: false, category: permitted.failureClass }, duration: Date.now() - started }
       const abs = permitted.path
-      permitFileHandle = permitted.targetKind === 'file' ? permitted.fileHandle : undefined
-      if (!permitFileHandle && !(await pathExists(abs))) {
+      if (!(await pathExists(abs))) {
         return { success: true, data: { path: rel, content: '', encoding: 'utf8', note: '文件不存在' }, duration: Date.now() - started }
       }
       let st: Awaited<ReturnType<typeof fs.stat>>
       try {
-        st = permitFileHandle ? await permitFileHandle.stat() : await fs.stat(abs)
+        st = await fs.stat(abs)
       } catch (e) {
         const ab = fileToolAbortResult(op, '读取超时。文件可能过大或被其他程序占用，可尝试用 tail 或 offset/limit 分段读取', started)
         if (ab) return ab
         throw e
       }
-      const authorizedIdentity = ctx.readExecutionPermit?.targets[0]?.identity
-      const identityChanged = (caseId: 'read-target-identity-changed' | 'read-target-identity-changed-during-read'): ToolExecutorResult => {
-        recordPolicyExecutionVeto({ audit: ctx.audit, lane: (ctx.lane as import('../../src/shared/confirmation/types').ExecutionLane | undefined) ?? 'desktop', sessionId: ctx.sessionId, requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'read_file', decisionRuleId: ctx.readExecutionPermit?.decisionRuleId ?? ctx.readExecutionPermit?.targets[0]?.decisionRuleId, pathZone: ctx.readExecutionPermit?.targets[0]?.zone, factId: ctx.readExecutionPermit?.targets[0]?.factId, failureClass: 'mechanism', caseId })
-        return { success: false, error: '读取期间文件身份或内容发生变化，已丢弃读取结果。', diagnostic: { caseId, retryable: false, category: 'mechanism', ...(ctx.readExecutionPermit?.targets[0]?.factId ? { factId: ctx.readExecutionPermit.targets[0].factId } : {}) }, duration: Date.now() - started }
-      }
-      if (permitFileHandle && authorizedIdentity && !readIdentityMatches(st, authorizedIdentity)) return identityChanged('read-target-identity-changed')
-      const validateAfterRead = async (): Promise<ToolExecutorResult | undefined> => {
-        if (!permitFileHandle || !authorizedIdentity) return undefined
-        // 读后身份复核失败（含句柄异常）按「身份已变」处理：无法确认读到的是授权内容时丢弃结果，
-        // 不交由 fs 降级出口误报为可重试的环境错误。
-        let after: Awaited<ReturnType<typeof permitFileHandle.stat>>
-        try {
-          after = await permitFileHandle.stat()
-        } catch {
-          return identityChanged('read-target-identity-changed-during-read')
-        }
-        return readIdentityMatches(after, authorizedIdentity) ? undefined : identityChanged('read-target-identity-changed-during-read')
-      }
+      const validateAfterRead = async (): Promise<ToolExecutorResult | undefined> => undefined
       if (st.isDirectory()) {
         return {
           success: false,
@@ -626,11 +649,14 @@ export const listDirectoryExecutor: ToolExecutor = {
     const started = Date.now()
     ctx.sendProgress('listing', '正在读取目录...')
     const { signal: op, dispose } = combineUserAbortAndTimeout(ctx.signal)
+    if (op.aborted) {
+      dispose()
+      return { success: false, error: '用户取消执行', duration: Date.now() - started }
+    }
     const failedPath = typeof input.path === 'string' && input.path ? input.path : '.'
     try {
-      const permitted = await resolveReadPermitTarget('list_directory', input, ctx)
-      if (!permitted.ok) return { success: false, error: '目录读取许可校验失败', diagnostic: { caseId: permitted.caseId, retryable: false, category: permitted.failureClass, ...(permitted.factId ? { factId: permitted.factId } : {}) }, duration: Date.now() - started }
-      // R8（融合）：结构化超时返回 + 前置 abort 检查；permit 通过后错误一律走五类分类出口
+      const permitted = await resolveReadTargetWithBoundary('list_directory', input, ctx)
+      if (!permitted.ok) return { success: false, error: '目录读取路径边界校验失败', diagnostic: { caseId: permitted.caseId, retryable: false, category: permitted.failureClass }, duration: Date.now() - started }
       const dirTimeoutResult = (): ToolExecutorResult => ({
         success: false,
         error: 'DIRECTORY_READ_TIMEOUT',
@@ -640,18 +666,42 @@ export const listDirectoryExecutor: ToolExecutor = {
       if (op.aborted) return dirTimeoutResult()
       const target = permitted.path
       const root = path.resolve(ctx.workDir)
-      const identity = ctx.readExecutionPermit?.targets[0]?.identity
-      if (!identity) return { success: false, error: '目录读取许可缺少身份事实。', diagnostic: { caseId: 'read-directory-identity-missing', retryable: false, category: 'mechanism' }, duration: Date.now() - started }
-      const snapshot = await readDirectoryBoundToIdentity(target, identity, op)
-      if (!snapshot.ok) {
-        if (snapshot.caseId === 'read-directory-cancelled') return dirTimeoutResult()
-        const failureClass = snapshot.caseId === 'read-directory-identity-changed' ? 'mechanism' : 'environment'
-        recordPolicyExecutionVeto({ audit: ctx.audit, lane: (ctx.lane as import('../../src/shared/confirmation/types').ExecutionLane | undefined) ?? 'desktop', sessionId: ctx.sessionId, requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'list_directory', decisionRuleId: ctx.readExecutionPermit?.decisionRuleId, pathZone: ctx.readExecutionPermit?.targets[0]?.zone, factId: ctx.readExecutionPermit?.targets[0]?.factId, failureClass, caseId: snapshot.caseId })
-        return { success: false, error: snapshot.caseId === 'read-directory-identity-changed' ? '目录在许可校验后发生变化，已停止枚举。' : '目录不可用，已停止枚举。', diagnostic: { caseId: snapshot.caseId, retryable: false, category: failureClass }, duration: Date.now() - started }
+      const dirLstat = await fs.lstat(target).catch(() => null)
+      const dirStat = await fs.stat(target).catch(() => null)
+      const dirReal = dirLstat && !dirLstat.isSymbolicLink() ? await fs.realpath(target).catch(() => null) : null
+      if (!dirLstat || dirLstat.isSymbolicLink() || !dirStat?.isDirectory() || dirReal !== target) {
+        const caseId = dirReal !== target ? 'read-directory-identity-changed' : 'read-directory-unavailable'
+        const failureClass = caseId === 'read-directory-identity-changed' ? 'mechanism' : 'environment'
+        recordPolicyExecutionVeto({ audit: ctx.audit, lane: (ctx.lane as import('../../src/shared/confirmation/types').ExecutionLane | undefined) ?? 'desktop', sessionId: ctx.sessionId, requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'list_directory', decisionRuleId: ctx.approvedPathScope?.decisionRuleId, pathZone: ctx.approvedPathScope?.zone, factId: ctx.approvedPathScope?.factId, failureClass, caseId })
+        return { success: false, error: caseId === 'read-directory-identity-changed' ? '目录在校验后发生变化，已停止枚举。' : '目录不可用，已停止枚举。', diagnostic: { caseId, retryable: false, category: failureClass }, duration: Date.now() - started }
       }
+      const dirents = await fs.readdir(target, { withFileTypes: true })
+      const snapshotEntries: Array<{ name: string; isDirectory: boolean; size?: number; mtimeMs?: number }> = []
+      for (const dirent of dirents) {
+        if (op.aborted) return dirTimeoutResult()
+        const entryPath = path.join(target, dirent.name)
+        let isDirectory = dirent.isDirectory()
+        let size: number | undefined
+        let mtimeMs: number | undefined
+        try {
+          const st = await fs.lstat(entryPath)
+          if (st.isSymbolicLink()) {
+            const targetSt = await fs.stat(entryPath).catch(() => null)
+            isDirectory = targetSt?.isDirectory() ?? false
+          } else {
+            isDirectory = st.isDirectory()
+            if (!isDirectory) { size = st.size; mtimeMs = st.mtimeMs }
+          }
+          snapshotEntries.push({ name: dirent.name, isDirectory, ...(size === undefined ? {} : { size }), ...(mtimeMs === undefined ? {} : { mtimeMs }) })
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') continue
+          throw err
+        }
+      }
+      const snapshot = { entries: snapshotEntries }
       // BLK-8（§7.3/§14）：挂载命中（permit 携带 vocabularyPath）时条目 path 以词汇路径为基准，
       // 不产出 ../.. 相对化真实路径（不泄漏 userData 布局且 Agent 可回喂）
-      const permitVocabularyPath = ctx.readExecutionPermit?.targets[0]?.vocabularyPath
+      const permitVocabularyPath = permitted.vocabularyPath ?? ctx.approvedPathScope?.vocabularyPath
       const rows = snapshot.entries.map((entry) => {
         const entryPath = path.join(target, entry.name)
         if (permitVocabularyPath) {
@@ -818,12 +868,27 @@ async function assertRemoteWriteTargetInsideWorkDir(workDir: string, targetPath:
   }
 }
 
-async function resolveWriteTargetFromPermit(input: Record<string, unknown>, ctx: ToolExecutionContext, toolName: 'write_file' | 'edit_file') {
-  const permit = ctx.writeExecutionPermit
+async function resolveWriteTargetWithBoundary(input: Record<string, unknown>, ctx: ToolExecutionContext, toolName: 'write_file' | 'edit_file') {
+  const scope = ctx.approvedPathScope
   const rawPath = extractPathField(input)
   if (rawPath === undefined) throw new Error('write-path-missing')
-  if (!permit && ctx.lane !== 'desktop') {
-    // T1.7：远程 lane 无 permit 兜底——wiki 挂载命中改走 realBase 沙箱解析（别名只读拒绝）
+
+  const autoOut = validateAutomationOutputWriteTarget({
+    toolName,
+    lane: ctx.lane,
+    decisionRuleId: scope?.decisionRuleId,
+    approval: scope?.approval,
+    target: {
+      normalizedPath: scope?.normalizedPath ?? path.resolve(ctx.workDir, rawPath),
+      zone: scope?.zone ?? 'workdir-normal',
+      targetKind: (scope?.targetKind as 'file' | 'missing') ?? 'missing'
+    },
+    automationOutputBinding: scope?.automationOutputBinding,
+    automationOutputScope: scope?.automationOutputScope
+  })
+  if (!autoOut.ok) throw new Error(autoOut.caseId)
+
+  if (!scope) {
     const mount = ctx.wikiConfig
       ? resolveWikiMount(ctx.workDir, ctx.wikiConfig, ctx.userDataDir, rawPath)
       : undefined
@@ -834,24 +899,31 @@ async function resolveWriteTargetFromPermit(input: Record<string, unknown>, ctx:
     }
     return resolveSafeWriteTarget(ctx.workDir, rawPath)
   }
-  if (!permit) throw new Error('write-permit-missing')
-  const valid = validateWriteExecutionPermit(permit, { requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName, input })
-  if (!valid.ok) throw new Error(valid.caseId)
-  // T1.6 一致性守卫：permit 携带词汇路径时对入参二次挂载比对，防探测/执行间状态漂移（R9）
-  if (permit.target.vocabularyPath) {
+
+  if (scope.vocabularyPath) {
     if (!ctx.wikiConfig) throw new Error('wiki-mount-consistency-mismatch')
-    const resolution = resolveWikiMount(ctx.workDir, ctx.wikiConfig, ctx.userDataDir, permit.target.vocabularyPath)
+    const resolution = resolveWikiMount(ctx.workDir, ctx.wikiConfig, ctx.userDataDir, scope.vocabularyPath)
     if (!resolution.mounted) throw new Error('wiki-mount-consistency-mismatch')
     if (resolution.readOnly) throw new Error('wiki-readonly-alias-write-denied')
-    const relFromBase = path.relative(resolution.realBase, permit.target.normalizedPath)
+    const relFromBase = path.relative(resolution.realBase, scope.normalizedPath)
     if (relFromBase.startsWith('..') || path.isAbsolute(relFromBase)) throw new Error('wiki-mount-consistency-mismatch')
+    const resolved = await resolveSafeWriteTarget(resolution.realBase, resolution.realRel)
+    return { ...resolved, wikiVocabularyPath: scope.vocabularyPath }
   }
-  if ((ctx.lane === 'feishu' || ctx.lane === 'wechat' || ctx.remoteContext !== undefined) && !permit.approvedOutsideWorkdir) {
-    // T1.9：挂载命中按 scopeBase（realBase）断言包含；未挂载维持 workDir 断言（远程豁免面仅限 wiki 命名空间）
-    await assertRemoteWriteTargetInsideWorkDir(permit.target.scopeBase ?? ctx.workDir, permit.target.normalizedPath)
+
+  if ((ctx.lane === 'feishu' || ctx.lane === 'wechat' || ctx.remoteContext !== undefined) && !scope.approvedOutsideWorkdir) {
+    await assertRemoteWriteTargetInsideWorkDir(scope.scopeBase ?? ctx.workDir, scope.normalizedPath)
   }
-  const resolved = await resolvePermittedWriteTarget(permit.target)
-  return { ...resolved, wikiVocabularyPath: permit.target.vocabularyPath }
+
+  if (scope.zone === 'outside-workdir') {
+    const parentBase = path.dirname(scope.normalizedPath)
+    const fileName = path.basename(scope.normalizedPath)
+    const resolved = await resolveSafeWriteTarget(parentBase, fileName)
+    return { ...resolved, wikiVocabularyPath: scope.vocabularyPath }
+  }
+
+  const resolved = await resolveSafeWriteTarget(scope.scopeBase ?? ctx.workDir, rawPath)
+  return { ...resolved, wikiVocabularyPath: scope.vocabularyPath }
 }
 
 function writePermitFailure(e: unknown): Pick<ToolExecutorResult, 'success' | 'error' | 'diagnostic'> {
@@ -859,22 +931,16 @@ function writePermitFailure(e: unknown): Pick<ToolExecutorResult, 'success' | 'e
   const environmentFailure = caseId === 'remote-write-workdir-unavailable' || (caseId !== 'remote-write-target-outside-workdir' && (caseId.includes('identity') || caseId.includes('target-') || caseId.includes('symlink') || caseId.includes('parent-')))
   return {
     success: false,
-    error: environmentFailure ? '写入目标在检查后发生变化或不符合普通文件要求。' : '写入许可校验失败，未执行写入。',
+    error: environmentFailure ? '写入目标在检查后发生变化或不符合普通文件要求。' : '写入路径边界校验失败，未执行写入。',
     diagnostic: { caseId, retryable: environmentFailure, category: environmentFailure ? 'environment' : 'policy' }
   }
-}
-
-function capturedIdentityMatchesPermit(ctx: ToolExecutionContext, identity: FileIdentity | null): boolean {
-  const permitted = ctx.writeExecutionPermit?.target.identity
-  if (!permitted) return ctx.writeExecutionPermit?.target.targetKind === 'missing' && identity === null
-  return identity !== null && identity.dev === permitted.dev && identity.ino === permitted.ino && identity.size === permitted.size && identity.mtimeMs === permitted.mtimeMs
 }
 
 export const editFileExecutor: ToolExecutor = {
   name: 'edit_file',
   resourceKeys: (input, context) => workspaceResourceKeys(input, context, 'write'),
   async execute(input, ctx): Promise<ToolExecutorResult> {
-    const writePermitAtStart = ctx.writeExecutionPermit
+    const scopeAtStart = ctx.approvedPathScope
     const started = Date.now()
     const rel = extractPathField(input)
     if (rel === undefined) {
@@ -885,12 +951,16 @@ export const editFileExecutor: ToolExecutor = {
     const replaceAll = Boolean(input.replace_all)
     ctx.sendProgress('editing', '正在编辑文件...')
     const { signal: op, dispose } = combineUserAbortAndTimeout(ctx.signal)
+    if (op.aborted) {
+      dispose()
+      return { success: false, error: '用户取消执行', duration: Date.now() - started }
+    }
     let wikiVocabularyPath: string | undefined
     let releaseWikiMutex: (() => void) | undefined
     try {
       let writeTarget: Awaited<ReturnType<typeof resolveSafeWriteTarget>>
       try {
-        writeTarget = await resolveWriteTargetFromPermit(input, ctx, 'edit_file')
+        writeTarget = await resolveWriteTargetWithBoundary(input, ctx, 'edit_file')
       } catch (e) {
         if (ctx.lane === 'desktop') return { ...writePermitFailure(e), duration: Date.now() - started }
         return { ...writePermitFailure(e), error: writePathErrorMessage(e, rel), duration: Date.now() - started }
@@ -918,9 +988,12 @@ export const editFileExecutor: ToolExecutor = {
         try {
           cur = await fs.readFile(abs, { encoding: 'utf8', signal: op })
           expectedIdentity = await captureFileIdentity(abs)
-          // final-check: every permit binds the approved file identity, including remote permits.
-          // Never adopt a replacement object observed after approval as the new write baseline.
-          if (ctx.writeExecutionPermit && !capturedIdentityMatchesPermit(ctx, expectedIdentity)) {
+          if (scopeAtStart?.identity && expectedIdentity && (
+            expectedIdentity.dev !== scopeAtStart.identity.dev ||
+            expectedIdentity.ino !== scopeAtStart.identity.ino ||
+            expectedIdentity.size !== scopeAtStart.identity.size ||
+            expectedIdentity.mtimeMs !== scopeAtStart.identity.mtimeMs
+          )) {
             return { ...writePermitFailure(new Error('write-target-identity-mismatch')), duration: Date.now() - started }
           }
         } catch (e) {
@@ -968,8 +1041,8 @@ export const editFileExecutor: ToolExecutor = {
           }
         }
         throwIfAborted(op)
-        if (ctx.writeExecutionPermit !== writePermitAtStart) {
-          return { ...writePermitFailure(new Error('write-permit-changed-during-execution')), duration: Date.now() - started }
+        if (ctx.approvedPathScope !== scopeAtStart) {
+          return { ...writePermitFailure(new Error('write-scope-changed-during-execution')), duration: Date.now() - started }
         }
         try {
           await safeAtomicWrite({
@@ -978,7 +1051,7 @@ export const editFileExecutor: ToolExecutor = {
             body: next,
             expectedIdentity,
             verifyCommittedContent: true,
-            ...(ctx.writeExecutionPermit ? { expectedParentIdentity: ctx.writeExecutionPermit.target.parentIdentity } : {}),
+            ...(ctx.approvedPathScope?.parentIdentity ? { expectedParentIdentity: ctx.approvedPathScope.parentIdentity } : {}),
             signal: op
           })
         } catch (e) {
@@ -1038,7 +1111,7 @@ export const writeFileExecutor: ToolExecutor = {
   name: 'write_file',
   resourceKeys: (input, context) => workspaceResourceKeys(input, context, 'write'),
   async execute(input, ctx): Promise<ToolExecutorResult> {
-    const writePermitAtStart = ctx.writeExecutionPermit
+    const scopeAtStart = ctx.approvedPathScope
     const started = Date.now()
     const rel = extractPathField(input)
     if (rel === undefined) {
@@ -1047,13 +1120,17 @@ export const writeFileExecutor: ToolExecutor = {
     const content = typeof input.content === 'string' ? input.content : ''
     ctx.sendProgress('writing', '正在写入文件...')
     const { signal: op, dispose } = combineUserAbortAndTimeout(ctx.signal)
+    if (op.aborted) {
+      dispose()
+      return { success: false, error: '用户取消执行', duration: Date.now() - started }
+    }
     let wikiVocabularyPath: string | undefined
     let releaseWikiMutex: (() => void) | undefined
     try {
       let beforeContent = ''
       let writeTarget: Awaited<ReturnType<typeof resolveSafeWriteTarget>>
       try {
-        writeTarget = await resolveWriteTargetFromPermit(input, ctx, 'write_file')
+        writeTarget = await resolveWriteTargetWithBoundary(input, ctx, 'write_file')
       } catch (e) {
         if (ctx.lane === 'desktop') return { ...writePermitFailure(e), duration: Date.now() - started }
         return { ...writePermitFailure(e), error: writePathErrorMessage(e, rel), duration: Date.now() - started }
@@ -1077,8 +1154,12 @@ export const writeFileExecutor: ToolExecutor = {
         try {
           cur = await fs.readFile(abs, { encoding: 'utf8', signal: op })
           expectedIdentity = await captureFileIdentity(abs)
-          // final-check: keep write_file on the same permit-to-object identity contract as edit_file.
-          if (ctx.writeExecutionPermit && !capturedIdentityMatchesPermit(ctx, expectedIdentity)) {
+          if (scopeAtStart?.identity && expectedIdentity && (
+            expectedIdentity.dev !== scopeAtStart.identity.dev ||
+            expectedIdentity.ino !== scopeAtStart.identity.ino ||
+            expectedIdentity.size !== scopeAtStart.identity.size ||
+            expectedIdentity.mtimeMs !== scopeAtStart.identity.mtimeMs
+          )) {
             return { ...writePermitFailure(new Error('write-target-identity-mismatch')), duration: Date.now() - started }
           }
         } catch (e) {
@@ -1112,8 +1193,8 @@ export const writeFileExecutor: ToolExecutor = {
         expectedIdentity = identityFromStat(writeTarget.existingStat)
       }
       throwIfAborted(op)
-      if (ctx.writeExecutionPermit !== writePermitAtStart) {
-        return { ...writePermitFailure(new Error('write-permit-changed-during-execution')), duration: Date.now() - started }
+      if (ctx.approvedPathScope !== scopeAtStart) {
+        return { ...writePermitFailure(new Error('write-scope-changed-during-execution')), duration: Date.now() - started }
       }
       try {
         await safeAtomicWrite({
@@ -1122,7 +1203,7 @@ export const writeFileExecutor: ToolExecutor = {
           body,
           expectedIdentity,
           verifyCommittedContent: true,
-          ...(ctx.writeExecutionPermit ? { expectedParentIdentity: ctx.writeExecutionPermit.target.parentIdentity } : {}),
+          ...(ctx.approvedPathScope?.parentIdentity ? { expectedParentIdentity: ctx.approvedPathScope.parentIdentity } : {}),
           signal: op
         })
       } catch (e) {
@@ -1850,23 +1931,14 @@ async function buildWikiGrepPermit(ctx: ToolExecutionContext, input: Record<stri
   const expectedSharedRoot = canonicalUserDataDir ? path.join(canonicalUserDataDir, wc.rootPath || DEFAULT_WIKI_ROOT_DIRNAME) : undefined
   if (!canonicalSharedRoot || canonicalSharedRoot !== expectedSharedRoot || fact.normalizedPath !== canonicalSharedRoot || fact.zone !== 'workdir-normal' ||
       !(fact.targetKind === 'directory' || fact.resolvedKind === 'directory')) return false
-  const wikiInput = { ...input, path: plan.vocabularyPrefix }
-  ctx.readExecutionPermit = buildReadExecutionPermit({
-    requestId: ctx.requestId,
-    toolUseId: ctx.toolUseId,
-    toolName: 'grep',
-    input: wikiInput,
-    facts: [{
-      factId: `fact-${fact.normalizedPath}`,
-      decisionRuleId: 'wiki-dual-root-grep',
-      normalizedPath: fact.normalizedPath,
-      zone: fact.zone,
-      targetKind: 'directory',
-      scope: 'subtree',
-      ...(fact.identity ? { identity: fact.identity } : {}),
-      vocabularyPath: plan.vocabularyPrefix
-    }]
-  })
+  ctx.approvedPathScope = {
+    normalizedPath: fact.normalizedPath,
+    zone: fact.zone,
+    targetKind: 'directory',
+    decisionRuleId: 'wiki-dual-root-grep',
+    factId: `fact-${fact.normalizedPath}`,
+    vocabularyPath: plan.vocabularyPrefix
+  }
   return true
 }
 
@@ -2052,11 +2124,10 @@ export const grepExecutor: ToolExecutor = {
     let absSearch: string
     let permitFileHandle: Awaited<ReturnType<typeof fs.open>> | undefined
     try {
-      const permitted = await resolveReadPermitTarget('grep', input, ctx)
-      if (!permitted.ok) return { success: false, error: permitted.caseId === 'read-permit-missing' ? '读取许可缺失，未执行搜索' : '读取许可校验失败', diagnostic: { caseId: permitted.caseId, retryable: false, category: permitted.failureClass, ...(permitted.factId ? { factId: permitted.factId } : {}) }, duration: Date.now() - started }
+      const permitted = await resolveReadTargetWithBoundary('grep', input, ctx)
+      if (!permitted.ok) return { success: false, error: '搜索路径边界校验失败', diagnostic: { caseId: permitted.caseId, retryable: false, category: permitted.failureClass }, duration: Date.now() - started }
       absSearch = permitted.path
-      permitFileHandle = permitted.targetKind === 'file' ? permitted.fileHandle : undefined
-    } catch { return { success: false, error: '读取许可校验失败', diagnostic: { caseId: 'read-permit-validation-error', retryable: false, category: 'integration-violation' }, duration: Date.now() - started } }
+    } catch { return { success: false, error: '搜索路径边界校验失败', diagnostic: { caseId: 'read-path-boundary-error', retryable: false, category: 'environment' }, duration: Date.now() - started } }
     try {
       // 调用级 timeout 优先（clamp 已由 normalize 完成 5～600）；缺省回落设置值
       const effectiveTimeoutSec = gargs.timeoutSeconds ?? (ctx.toolsConfig.grepTimeoutSec ?? 60)
@@ -2077,11 +2148,11 @@ export const grepExecutor: ToolExecutor = {
       })
       // 一次规划、三处消费：rgArgs 驱动（经 grepWithRg 透传）、walk plan、searchScope 输出 plan
       // 必须同一组 overrides，否则 rg 实际行为与对外报告的范围会不一致（§7.6 改动 2，B1）
-      const searchKind: 'file' | 'directory' = ctx.readExecutionPermit?.targets[0]?.targetKind === 'directory' ? 'directory' : 'file'
+      const searchKind: 'file' | 'directory' = ctx.approvedPathScope?.targetKind === 'directory' ? 'directory' : 'file'
       // T1.11c：双根编排的 workDir 根子调用携带挂载前缀实体目录排除（§7.7 去重）
       const extraExcludeDirNames = [...new Set([
         ...(dualRootExtrasByCtx.get(ctx) ?? []),
-        ...(ctx.readExecutionPermit?.targets[0]?.grepParentScope?.extraExcludeDirNames ?? [])
+        ...(ctx.approvedPathScope?.grepParentScope?.extraExcludeDirNames ?? [])
       ])]
       const planOverrides = { searchKind, searchGitignored: ctx.toolsConfig.grepSearchGitignored, extraExcludeDirNames }
       const executeFallback = async (): Promise<ToolExecutorResult> => {
@@ -2090,23 +2161,6 @@ export const grepExecutor: ToolExecutor = {
           (message) => ctx.sendProgress('grep', message), timeoutMs, permitFileHandle,
           undefined, planOverrides.extraExcludeDirNames
         )
-        const permitTarget = ctx.readExecutionPermit?.targets[0]
-        const authorizedIdentity = permitTarget?.identity
-        const currentStat = authorizedIdentity ? await fs.stat(absSearch).catch(() => null) : null
-        // 目录 permit（subtree）无句柄；且目录身份只绑 dev/ino/mode（§5.3 B2：size/mtimeMs 随条目增删即变）
-        const isDirectoryPermit = permitTarget?.targetKind === 'directory'
-        const handleStat = permitFileHandle && authorizedIdentity ? await permitFileHandle.stat().catch(() => null) : null
-        const identityMatches = !authorizedIdentity
-          ? true
-          : isDirectoryPermit
-          ? Boolean(currentStat &&
-              currentStat.dev === authorizedIdentity.dev && currentStat.ino === authorizedIdentity.ino && currentStat.mode === authorizedIdentity.mode)
-          : Boolean(currentStat && handleStat && readIdentityMatches(currentStat, authorizedIdentity) && readIdentityMatches(handleStat, authorizedIdentity))
-        if (authorizedIdentity && !identityMatches) {
-          const caseId = 'read-target-identity-changed-during-read'
-          recordPolicyExecutionVeto({ audit: ctx.audit, lane: (ctx.lane as import('../../src/shared/confirmation/types').ExecutionLane | undefined) ?? 'desktop', sessionId: ctx.sessionId, requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'grep', decisionRuleId: ctx.readExecutionPermit?.decisionRuleId ?? permitTarget?.decisionRuleId, pathZone: permitTarget?.zone, factId: permitTarget?.factId, failureClass: 'mechanism', caseId })
-          return { success: false, error: '搜索期间文件身份或内容发生变化，已丢弃搜索结果。', diagnostic: { caseId, retryable: false, category: 'mechanism' as const, ...(permitTarget?.factId ? { factId: permitTarget.factId } : {}) }, duration: Date.now() - started }
-        }
         if (ctx.signal.aborted) return { success: false, error: '搜索已取消。', duration: Date.now() - started }
         const plan = planGrepInvocation({ workDir: ctx.workDir, searchPath: absSearch, args: gargs, engine: 'walk', ...planOverrides })
         const boundaryIndex = fallbackText.indexOf('\n[边界摘要]')
@@ -2126,23 +2180,13 @@ export const grepExecutor: ToolExecutor = {
         return {
           success: true,
           data: {
-            output: rewriteMountedGrepOutput(output, ctx.readExecutionPermit?.targets[0]),
+            output: rewriteMountedGrepOutput(output, ctx.approvedPathScope),
             ...(noMatch ? { status: scope.skippedCount > 0 ? 'no_match_with_skips' : 'no_match' } : {}),
             searchScope: serializeSearchScope(scope),
             ...(plan.explicitSensitiveHit ? { sensitivePathHit: true } : {})
           },
           duration: Date.now() - started
         }
-      }
-      const grepParentScope = ctx.readExecutionPermit?.targets[0]?.grepParentScope
-      if (grepParentScope) {
-        const currentProfile = await getGrepExecutionProfile()
-        if (!currentProfile || currentProfile.engine !== grepParentScope.engine || currentProfile.fingerprint !== grepParentScope.engineFingerprint) {
-          const caseId = 'read-grep-engine-changed'
-          recordPolicyExecutionVeto({ audit: ctx.audit, lane: (ctx.lane as import('../../src/shared/confirmation/types').ExecutionLane | undefined) ?? 'desktop', sessionId: ctx.sessionId, requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'grep', decisionRuleId: ctx.readExecutionPermit?.decisionRuleId, pathZone: ctx.readExecutionPermit?.targets[0]?.zone, factId: ctx.readExecutionPermit?.targets[0]?.factId, failureClass: 'mechanism', caseId })
-          return { success: false, error: '搜索引擎已变化，已停止继承范围搜索。', diagnostic: { caseId, retryable: false, category: 'mechanism' }, duration: Date.now() - started }
-        }
-        if (grepParentScope.engine === 'walk') return await executeFallback()
       }
       if (!resolved.path) {
         void ctx.recordDiagnostic?.({
@@ -2153,11 +2197,6 @@ export const grepExecutor: ToolExecutor = {
       }
       const availability = await inspectRipgrepBinary(resolved)
       if (!availability.available) {
-        if (grepParentScope) {
-          const caseId = 'read-grep-engine-changed'
-          recordPolicyExecutionVeto({ audit: ctx.audit, lane: (ctx.lane as import('../../src/shared/confirmation/types').ExecutionLane | undefined) ?? 'desktop', sessionId: ctx.sessionId, requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'grep', decisionRuleId: ctx.readExecutionPermit?.decisionRuleId, pathZone: ctx.readExecutionPermit?.targets[0]?.zone, factId: ctx.readExecutionPermit?.targets[0]?.factId, failureClass: 'mechanism', caseId })
-          return { success: false, error: '搜索引擎已变化，已停止继承范围搜索。', diagnostic: { caseId, retryable: false, category: 'mechanism' }, duration: Date.now() - started }
-        }
         void ctx.recordDiagnostic?.({
           code: 'grep-ripgrep-unavailable',
           message: createGrepRipgrepUnavailableDiagnostic(resolved, availability.reason)
@@ -2184,35 +2223,6 @@ export const grepExecutor: ToolExecutor = {
         }),
         planOverrides
       )
-      const authorizedIdentity = ctx.readExecutionPermit?.targets[0]?.identity
-      if (permitFileHandle && authorizedIdentity) {
-        // Windows stableFile 路径下 rg 提前退出会经 createReadStream 的销毁把 permit 句柄关闭
-        // （autoClose:false 不保护 destroy 路径 → 后续 stat 抛 `EBADF: file closed`）。
-        // 句柄已不可用时以路径复核兜底：realpath 未被替换 + 路径 stat 匹配授权 identity 才放行。
-        let recheckStat: Awaited<ReturnType<typeof permitFileHandle.stat>> | null
-        try {
-          recheckStat = await permitFileHandle.stat()
-        } catch {
-          const pathStat = await fs.stat(absSearch).catch(() => null)
-          const realpathUnchanged = pathStat ? await fs.realpath(absSearch).then((p) => p === absSearch).catch(() => false) : false
-          recheckStat = pathStat && realpathUnchanged ? pathStat : null
-        }
-        if (!recheckStat || !readIdentityMatches(recheckStat, authorizedIdentity)) {
-          const caseId = 'read-target-identity-changed-during-read'
-          recordPolicyExecutionVeto({ audit: ctx.audit, lane: (ctx.lane as import('../../src/shared/confirmation/types').ExecutionLane | undefined) ?? 'desktop', sessionId: ctx.sessionId, requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'grep', decisionRuleId: ctx.readExecutionPermit?.decisionRuleId ?? ctx.readExecutionPermit?.targets[0]?.decisionRuleId, pathZone: ctx.readExecutionPermit?.targets[0]?.zone, factId: ctx.readExecutionPermit?.targets[0]?.factId, failureClass: 'mechanism', caseId })
-          return { success: false, error: '搜索期间文件身份或内容发生变化，已丢弃搜索结果。', diagnostic: { caseId, retryable: false, category: 'mechanism', ...(ctx.readExecutionPermit?.targets[0]?.factId ? { factId: ctx.readExecutionPermit.targets[0].factId } : {}) }, duration: Date.now() - started }
-        }
-      } else if (!permitFileHandle && authorizedIdentity && ctx.readExecutionPermit?.targets[0]?.targetKind === 'directory') {
-        // P1-4（评审）：rg 路径目录 permit（subtree）无句柄，同样做读后身份复查——与 walk fallback 防御纵深一致。
-        // 目录身份只绑 dev/ino/mode（§5.3 B2）；realpath 复核防「搜索期间根被换成链接」。
-        const dirStat = await fs.stat(absSearch).catch(() => null)
-        const dirRealpath = dirStat ? await fs.realpath(absSearch).catch(() => null) : null
-        if (!dirStat || dirRealpath !== absSearch || dirStat.dev !== authorizedIdentity.dev || dirStat.ino !== authorizedIdentity.ino || dirStat.mode !== authorizedIdentity.mode) {
-          const caseId = 'read-target-identity-changed-during-read'
-          recordPolicyExecutionVeto({ audit: ctx.audit, lane: (ctx.lane as import('../../src/shared/confirmation/types').ExecutionLane | undefined) ?? 'desktop', sessionId: ctx.sessionId, requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'grep', decisionRuleId: ctx.readExecutionPermit?.decisionRuleId ?? ctx.readExecutionPermit?.targets[0]?.decisionRuleId, pathZone: ctx.readExecutionPermit?.targets[0]?.zone, factId: ctx.readExecutionPermit?.targets[0]?.factId, failureClass: 'mechanism', caseId })
-          return { success: false, error: '搜索期间搜索根身份发生变化，已丢弃搜索结果。', diagnostic: { caseId, retryable: false, category: 'mechanism', ...(ctx.readExecutionPermit?.targets[0]?.factId ? { factId: ctx.readExecutionPermit.targets[0].factId } : {}) }, duration: Date.now() - started }
-        }
-      }
       if (text.kind === 'success' || text.kind === 'no_match') {
         // R6：范围事实（skipped 由 planGrepInvocation 统一规划；no_match 必带范围）
         const plan = planGrepInvocation({ workDir: ctx.workDir, searchPath: absSearch, args: gargs, ...planOverrides })
@@ -2238,7 +2248,7 @@ export const grepExecutor: ToolExecutor = {
         return {
           success: true,
           data: {
-            output: rewriteMountedGrepOutput(text.output, ctx.readExecutionPermit?.targets[0]),
+            output: rewriteMountedGrepOutput(text.output, ctx.approvedPathScope),
             searchScope: serializeSearchScope(scope),
             ...(plan.explicitSensitiveHit ? { sensitivePathHit: true } : {})
           },
@@ -2498,11 +2508,13 @@ export function createBuiltinToolRegistry(): TypedToolRegistry {
   const registry = new TypedToolRegistry()
   registry.register(runShellRegisteredTool)
   registry.register(createRunScriptRegisteredTool(runScriptExecutor))
-  for (const tool of createReadRegisteredTools({ readFile: readFileExecutor, listDirectory: listDirectoryExecutor, grep: grepExecutor, readFeishuAttachment: readFeishuAttachmentExecutor })) {
-    registry.register(tool)
-  }
-  for (const tool of createWriteFileRegisteredTools({ writeFile: writeFileExecutor, editFile: editFileExecutor })) {
-    registry.register(tool)
+  for (const executor of [readFileExecutor, listDirectoryExecutor, grepExecutor, readFeishuAttachmentExecutor, writeFileExecutor, editFileExecutor]) {
+    registry.register(defineDirectTool({
+      name: executor.name,
+      parseInput: (raw) => raw as Record<string, unknown>,
+      ...(executor.resourceKeys ? { resourceKeys: (i: Record<string, unknown>, c?: { workDir: string; sessionId: string }) => (c ? executor.resourceKeys!(i, c) : undefined) } : {}),
+      execute: (input, ctx) => executor.execute(input, ctx.runtimeContext as ToolExecutionContext)
+    }))
   }
   registry.register(createSwitchWorkDirRegisteredTool(switchWorkDirExecutor))
   registry.register(createSwitchSessionRegisteredTool(switchSessionExecutor))

@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { SafetyDenyReason, SafetyPolicyPort } from '../../packages/agent-sdk/src/safetyGate'
 import type { CapabilityLookup } from '../../packages/agent-sdk/src/capability'
-import type { PermitBinding } from '../../packages/agent-sdk/src/safetyPermit'
+import type { PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import { buildToolCallGateArgs, evaluateToolCallGate, type ToolCallGateArgs, type ToolCallGateResult } from './toolCallGate'
-import { finalizeAgentReadReview, finalizeReadConfirmation, registerReadReapproval } from './readConfirmationFlow'
-import { buildWriteExecutionPermit } from './writeExecutionPermit'
 import { DEFAULT_TOOLS_CONFIG } from '../../src/shared/domainTypes'
 
 export type AgentSdkGateArgsResolver = (binding: PermitBinding, call?: Readonly<{ invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown> }>, signal?: AbortSignal) => Promise<ToolCallGateArgs>
@@ -54,9 +52,8 @@ export function createAgentSdkSafetyPolicy(input: {
         approvedFactIds: result.approvedFactIds,
         ...(result.readTargetMapping ? { readTargetMapping: result.readTargetMapping } : {}),
         ...(result.readPathFact ? { readPathFact: result.readPathFact } : {}),
-        ...(result.readExecutionPermit ? { readExecutionPermit: result.readExecutionPermit } : {}),
         ...(result.writePathFact ? { writePathFact: result.writePathFact } : {}),
-        ...(result.writeExecutionPermit ? { writeExecutionPermit: result.writeExecutionPermit } : {}),
+        ...(result.approvedPathScope ? { approvedPathScope: result.approvedPathScope } : {}),
         ...(result.reviewScopeCandidate ? { reviewScopeCandidate: result.reviewScopeCandidate } : {}),
         ...(result.reviewScopeCandidateScope ? { reviewScopeCandidateScope: result.reviewScopeCandidateScope } : {}),
         ...(result.reviewScopeCandidateDigest ? { reviewScopeCandidateDigest: result.reviewScopeCandidateDigest } : {}),
@@ -241,7 +238,6 @@ export function createAgentSdkSafetyPolicy(input: {
 /** Moves existing gate-issued path permits into the exact Hosted RegisteredTool call context. */
 export function createAgentSdkStructuralPermitHandoff(input: {
   updateExecutionContext(call: { invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown> }, update: (context: Record<string, unknown>) => void): void
-  readConfirmationRegistry?: import('./readConfirmationRegistry').ReadConfirmationRegistry
 }): Pick<NonNullable<Parameters<typeof createAgentSdkSafetyPolicy>[0]>, 'onInitialGateResult' | 'onReapprovalRequired' | 'onConfirmed'> {
   const bindApprovedBrowserPage = (
     call: { invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown> },
@@ -259,93 +255,77 @@ export function createAgentSdkStructuralPermitHandoff(input: {
         const call = { invocationId: binding.invocationId, toolCallId: binding.toolCallId, toolName: args.toolName, input: args.toolInput }
         bindApprovedBrowserPage(call, args)
       }
-      if (result.readExecutionPermit) {
+      if (result.approvedPathScope && result.decision.type === 'auto-allow') {
+        const approval: 'auto-allow' | 'confirmed' =
+          result.decision.ruleId === 'automation-bound-output-write-allow' || result.fileAutoApproved ? 'auto-allow' : 'confirmed'
         input.updateExecutionContext({ invocationId: binding.invocationId, toolCallId: binding.toolCallId, toolName: args.toolName, input: args.toolInput }, (context) => {
-          context.readExecutionPermit = result.readExecutionPermit
-        })
-      }
-      if (result.writePathFact && result.decision.type === 'auto-allow') {
-        const permit = buildWriteExecutionPermit({
-          requestId: binding.requestId,
-          toolUseId: binding.toolCallId,
-          toolName: args.toolName as 'write_file' | 'edit_file',
-          input: args.toolInput,
-          target: result.writePathFact,
-          decisionRuleId: result.decision.ruleId,
-          approval: result.decision.ruleId === 'automation-bound-output-write-allow' || result.fileAutoApproved ? 'auto-allow' : 'confirmed',
-          lane: result.lane,
-          ...(result.automationOutputBinding ? { automationOutputBinding: result.automationOutputBinding } : {}),
-          ...(result.automationOutputScope ? { automationOutputScope: result.automationOutputScope } : {}),
-          ...(result.policyDecision ? { decisionId: result.policyDecision.decisionId, policyDependencyFingerprint: result.policyDecision.dependencyFingerprint } : {})
-        })
-        input.updateExecutionContext({ invocationId: binding.invocationId, toolCallId: binding.toolCallId, toolName: args.toolName, input: args.toolInput }, (context) => {
-          context.writeExecutionPermit = permit
+          context.approvedPathScope = { ...result.approvedPathScope, approval }
         })
       }
     },
-    onReapprovalRequired(binding, result, args) {
-      if (result.readPathFact?.zone !== 'outside-workdir') return true
-      let registered: boolean
-      try { registered = registerReadReapproval({
-        toolName: args.toolName,
-        toolInput: args.toolInput,
-        requestId: binding.requestId,
-        toolUseId: binding.toolCallId,
-        readPathFact: result.readPathFact,
-        approvedTargets: result.readTargetMapping,
-        timeoutMs: result.decision.type === 'require-confirm' && typeof result.decision.timeoutMs === 'number' ? result.decision.timeoutMs : undefined
-      }, input.readConfirmationRegistry) } catch { return false }
-      if (!registered) return false
+    onReapprovalRequired(binding, _result, args) {
       const call = { invocationId: binding.invocationId, toolCallId: binding.toolCallId, toolName: args.toolName, input: args.toolInput }
-      input.updateExecutionContext(call, (context) => { delete context.readExecutionPermit })
+      input.updateExecutionContext(call, (context) => { delete context.approvedPathScope })
       return true
     },
-    onConfirmed(binding, result, args, answerer = 'user') {
+    onConfirmed(binding, result, args) {
       const call = { invocationId: binding.invocationId, toolCallId: binding.toolCallId, toolName: args.toolName, input: args.toolInput }
       if (result.decision.type !== 'require-confirm') return true
       bindApprovedBrowserPage(call, args)
-      const readPermit = answerer === 'agent'
-        ? finalizeAgentReadReview({
-          toolName: args.toolName,
-          toolInput: args.toolInput,
-          requestId: binding.requestId,
-          toolUseId: binding.toolCallId,
-          outcome: 'approved',
-          answerer,
-          readPathFact: result.readPathFact,
-          approvedTargets: result.readTargetMapping,
-          decisionId: result.policyDecision?.decisionId,
-          policyDependencyFingerprint: result.policyDecision?.dependencyFingerprint
+      if (result.approvedPathScope) {
+        const approval: 'auto-allow' | 'confirmed' =
+          result.decision.ruleId === 'automation-bound-output-write-allow' || result.fileAutoApproved ? 'auto-allow' : 'confirmed'
+        input.updateExecutionContext(call, (context) => {
+          context.approvedPathScope = { ...result.approvedPathScope, approval }
         })
-        : finalizeReadConfirmation({
-        toolName: args.toolName,
-        toolInput: args.toolInput,
-        requestId: binding.requestId,
-        toolUseId: binding.toolCallId,
-        outcome: 'approved',
-        answerer,
-        readPathFact: result.readPathFact,
-        feishuMediaFact: result.feishuMediaFact,
-        approvedTargets: result.readTargetMapping
-      }, input.readConfirmationRegistry)
-      const readNeedsPermit = result.readPathFact?.zone === 'outside-workdir' && ['read_file', 'grep', 'list_directory'].includes(args.toolName)
-      if (readNeedsPermit && !readPermit) return false
-      if (readPermit) input.updateExecutionContext(call, (context) => { context.readExecutionPermit = readPermit })
-      if (result.writePathFact) {
-        const writePermit = buildWriteExecutionPermit({
-          requestId: binding.requestId,
-          toolUseId: binding.toolCallId,
-          toolName: args.toolName as 'write_file' | 'edit_file',
-          input: args.toolInput,
-          target: result.writePathFact,
-          decisionRuleId: result.decision.ruleId,
-          approval: result.decision.ruleId === 'automation-bound-output-write-allow' || result.fileAutoApproved ? 'auto-allow' : 'confirmed',
-          lane: result.lane,
-          ...(result.automationOutputBinding ? { automationOutputBinding: result.automationOutputBinding } : {}),
-          ...(result.automationOutputScope ? { automationOutputScope: result.automationOutputScope } : {}),
-          ...(result.policyDecision ? { decisionId: result.policyDecision.decisionId, policyDependencyFingerprint: result.policyDecision.dependencyFingerprint } : {})
+      } else if (result.readPathFact) {
+        input.updateExecutionContext(call, (context) => {
+          context.approvedPathScope = {
+            normalizedPath: result.readPathFact!.normalizedPath,
+            zone: result.readPathFact!.zone,
+            targetKind: result.readPathFact!.targetKind,
+            decisionRuleId: result.decision.ruleId,
+            lane: result.lane,
+            factId: `fact-${result.readPathFact!.normalizedPath}`,
+            ...(result.readPathFact!.vocabularyPath ? { vocabularyPath: result.readPathFact!.vocabularyPath } : {}),
+            ...(result.readPathFact!.scopeBase ? { scopeBase: result.readPathFact!.scopeBase } : {}),
+            ...(result.readPathFact!.identity ? { identity: result.readPathFact!.identity } : {})
+          }
         })
-        input.updateExecutionContext(call, (context) => { context.writeExecutionPermit = writePermit })
+      } else if (result.feishuMediaFact?.boundary === 'inside' && result.feishuMediaFact.normalizedPath && result.feishuMediaFact.targetKind === 'file') {
+        input.updateExecutionContext(call, (context) => {
+          context.approvedPathScope = {
+            normalizedPath: result.feishuMediaFact!.normalizedPath!,
+            zone: 'outside-workdir',
+            targetKind: 'file',
+            decisionRuleId: result.decision.ruleId,
+            lane: result.lane,
+            factId: `fact-${result.feishuMediaFact!.normalizedPath}`,
+            ...(result.feishuMediaFact!.identity ? { identity: result.feishuMediaFact!.identity } : {})
+          }
+        })
+      } else if (result.writePathFact) {
+        const outsideReviewRule = result.decision.ruleId === 'im-outside-write-new-review' || result.decision.ruleId === 'im-outside-write-edit-review'
+        const approval: 'auto-allow' | 'confirmed' =
+          result.decision.ruleId === 'automation-bound-output-write-allow' || result.fileAutoApproved ? 'auto-allow' : 'confirmed'
+        input.updateExecutionContext(call, (context) => {
+          context.approvedPathScope = {
+            normalizedPath: result.writePathFact!.normalizedPath,
+            zone: result.writePathFact!.zone,
+            targetKind: result.writePathFact!.targetKind,
+            decisionRuleId: result.decision.ruleId,
+            lane: result.lane,
+            approval,
+            parentReal: result.writePathFact!.parentReal,
+            parentIdentity: result.writePathFact!.parentIdentity,
+            ...(result.writePathFact!.identity ? { identity: result.writePathFact!.identity } : {}),
+            ...(result.writePathFact!.vocabularyPath ? { vocabularyPath: result.writePathFact!.vocabularyPath } : {}),
+            ...(result.writePathFact!.scopeBase ? { scopeBase: result.writePathFact!.scopeBase } : {}),
+            ...(result.automationOutputBinding ? { automationOutputBinding: result.automationOutputBinding } : {}),
+            ...(result.automationOutputScope ? { automationOutputScope: result.automationOutputScope } : {}),
+            ...(outsideReviewRule ? { approvedOutsideWorkdir: true } : {})
+          }
+        })
       }
       return true
     }

@@ -3,9 +3,8 @@ import { createHash } from 'node:crypto'
 import { AGENT_TURN_TIMEOUT_ABORT_REASON, AgentTurnCancelledError, AgentTurnLifecycleInvalidatedError, PlanRejectedError, ToolDeniedError, consumeProviderRetryWaitBudget, runAgentTurn, runHostedAgentTurn, type AgentTurnHost } from '../src/turn'
 import { ModelProviderRegistry, type CanonicalModelMessage, type StreamChunk } from '../src/model'
 import { CapabilityRegistry } from '../src/capability'
-import { InMemorySafetyPermitStore, type PermitBinding } from '../src/safetyPermit'
+import { InMemoryExecutionPermitStore, type PermitBinding } from '../src/executionPermit'
 import { SafetyGate } from '../src/safetyGate'
-import { InMemoryExecutionAdmissionCoordinator } from '../src/executionAdmission'
 import { createPermitBoundToolExecutionPort } from '../src/toolExecutionPort'
 import { InvocationHistoryWriter, MemoryHistory, rebuildInvocationStates, type HistoryEvent } from '../src/history'
 import { ResourceLockRegistry } from '../src/resourceLock'
@@ -19,11 +18,9 @@ const toolBinding = { requestId: 'req', turnId: 'turn', invocationId: 'inv', too
 
 async function* stream(...chunks: StreamChunk[]) { yield* chunks }
 
-function toolExecutionPort(permits: InMemorySafetyPermitStore, execute: (call: { invocationId: string; toolCallId: string; toolName: string }, signal: AbortSignal) => Promise<{ output: unknown; replayContent?: unknown; isError?: boolean }>) {
+function toolExecutionPort(permits: InMemoryExecutionPermitStore, execute: (call: { invocationId: string; toolCallId: string; toolName: string }, signal: AbortSignal) => Promise<{ output: unknown; replayContent?: unknown; isError?: boolean }>) {
   return createPermitBoundToolExecutionPort({
-    permits,
-    admission: new InMemoryExecutionAdmissionCoordinator(),
-    allowedPhase: 'recheck',
+    permits,    allowedPhase: 'recheck',
     resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
     execute
   })
@@ -37,7 +34,7 @@ describe('runAgentTurn lifecycle hooks', () => {
       { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
     const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-final-step', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const calls: string[] = []
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'lifecycle-final-step', history,
@@ -76,7 +73,7 @@ describe('runAgentTurn lifecycle hooks', () => {
       }
     } })
     const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-tool-group', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const stepEvents: number[] = []
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'lifecycle-tool-group', history,
@@ -98,7 +95,7 @@ describe('runAgentTurn lifecycle hooks', () => {
       { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
     const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-pause', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let settleWait!: () => void
     let waitSignal: AbortSignal | undefined
     const execution = runAgentTurn({
@@ -125,7 +122,7 @@ describe('runAgentTurn lifecycle hooks', () => {
         { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
       ) })
       const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-pause-race', [])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       let settleWait!: () => void
       let pauseSignal: AbortSignal | undefined
       const execution = runAgentTurn({
@@ -159,7 +156,7 @@ describe('runAgentTurn lifecycle hooks', () => {
         { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
       ) })
       const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-callback-late', [])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       let rejectCallback!: (error: Error) => void
       const execution = runAgentTurn({
         registry, routeId: route.routeId, invocationId: 'lifecycle-callback-late', history,
@@ -190,7 +187,7 @@ describe('runAgentTurn lifecycle hooks', () => {
         { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
       ) })
       const capabilities = new CapabilityRegistry(); capabilities.define(invocationId, [])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const execution = runAgentTurn({
         registry, routeId: route.routeId, invocationId, history,
         request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 }, maxModelTurns: 1,
@@ -215,7 +212,7 @@ describe('runAgentTurn lifecycle hooks', () => {
         { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
       ) })
       const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-pause-timeout', [])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const execution = runAgentTurn({
         registry, routeId: route.routeId, invocationId: 'lifecycle-pause-timeout', history,
         request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 }, maxModelTurns: 1,
@@ -238,7 +235,7 @@ describe('runAgentTurn lifecycle hooks', () => {
         { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
       ) })
       const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-callback-timeout', [])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const execution = runAgentTurn({
         registry, routeId: route.routeId, invocationId: 'lifecycle-callback-timeout', history,
         request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 }, maxModelTurns: 1,
@@ -260,7 +257,7 @@ describe('runAgentTurn lifecycle hooks', () => {
       { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
     const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-pause-cancel', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const controller = new AbortController()
     let waitSignal: AbortSignal | undefined
     const execution = runAgentTurn({
@@ -288,7 +285,7 @@ describe('runAgentTurn lifecycle hooks', () => {
         { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
       ) })
       const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-pause-fail', [])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const execution = runAgentTurn({
         registry, routeId: route.routeId, invocationId: 'lifecycle-pause-fail', history,
         request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 }, maxModelTurns: 1,
@@ -313,7 +310,7 @@ describe('runAgentTurn lifecycle hooks', () => {
         { type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
       ) })
       const capabilities = new CapabilityRegistry(); capabilities.define('lifecycle-post-turn-timeout', [])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const observed: unknown[] = []
       const execution = runAgentTurn({
         registry, routeId: route.routeId, invocationId: 'lifecycle-post-turn-timeout', history,
@@ -345,7 +342,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('mixed-recovery-overflow', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'mixed-recovery-overflow', history,
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 }, maxModelTurns: 1,
@@ -365,7 +362,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('missing-finish-usage', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'missing-finish-usage', history,
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 }, maxModelTurns: 1,
@@ -387,7 +384,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('post-finish-event', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'post-finish-event', history,
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 }, maxModelTurns: 1,
@@ -427,7 +424,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'terminal-thinking-mirror'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId, turnId: invocationId, sessionId: 'thinking-session',
       sessionTranscriptBaseVersion: 0, sessionTranscriptCommitProtocol: 2, assistantMessageId: 'thinking-assistant', history,
@@ -475,7 +472,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'request-snapshot-patch'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId, history,
@@ -524,7 +521,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'request-bound-tool-metadata'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId,
       request: { messages: [{ role: 'user', content: 'go' }], maxTokens: 32 },
@@ -561,7 +558,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'request-switch-barrier'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup', 'switch_work_dir'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId, history,
@@ -596,7 +593,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'request-switch-refresh'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['switch_work_dir'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId, history,
@@ -637,7 +634,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'request-binding-resource-lock'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const execute = vi.fn(async () => ({ output: 'must not execute' }))
     const execution = runAgentTurn({
@@ -684,7 +681,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'request-binding-approval'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const execute = vi.fn(async () => ({ output: 'must not execute' }))
     const execution = runAgentTurn({
@@ -720,7 +717,7 @@ describe('runAgentTurn', () => {
       : stream({ type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['run_shell'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const preparedInputs: Record<string, unknown>[] = []
     const executedInputs: Record<string, unknown>[] = []
@@ -756,7 +753,7 @@ describe('runAgentTurn', () => {
     let revoked = false
     const capabilities = new CapabilityRegistry()
     capabilities.define('projection-revocation', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'projection-revocation',
       request: { messages: [{ role: 'user', content: 'query' }], maxTokens: 32 },
@@ -779,7 +776,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'retry-projection-revocation', stream: provider })
     const capabilities = new CapabilityRegistry()
     capabilities.define('retry-projection-revocation', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let revoked = false
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'retry-projection-revocation',
@@ -805,15 +802,13 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'resource-lock-cancel', stream: provider })
     const capabilities = new CapabilityRegistry()
     capabilities.define('resource-lock-cancel', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const locks = new ResourceLockRegistry()
+    const permits = new InMemoryExecutionPermitStore()    const locks = new ResourceLockRegistry()
     const controller = new AbortController()
     let entered!: () => void
     let finish!: () => void
     const executorEntered = new Promise<void>((resolve) => { entered = resolve })
     const execution = createPermitBoundToolExecutionPort({
-      permits, admission, allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async () => {
         entered()
@@ -852,7 +847,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('lifecycle-boundary', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let checks = 0
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'lifecycle-boundary', history,
@@ -891,9 +886,7 @@ describe('runAgentTurn', () => {
     const invocationId = `lifecycle-${scenario}`
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const transcriptIntents: import('../src/history').SessionTranscriptCommitIntent[] = []
+    const permits = new InMemoryExecutionPermitStore()    const transcriptIntents: import('../src/history').SessionTranscriptCommitIntent[] = []
     const backingHistory = new MemoryHistory()
     const history = {
       appendBatch: vi.fn(async (events: readonly HistoryEvent[], expectedVersion: number, intent?: import('../src/history').SessionTranscriptCommitIntent) => {
@@ -909,7 +902,7 @@ describe('runAgentTurn', () => {
     let authorizationChanged!: () => void
     let authorizationVersion = 'auth-v1'
     const execution = createPermitBoundToolExecutionPort({
-      permits, admission, allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, requestId: toolBinding.requestId, invocationId: call.invocationId,
         toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       currentAuthorizationVersion: () => authorizationVersion,
@@ -976,7 +969,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'periodic-loop-check'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId, history,
@@ -1028,7 +1021,7 @@ describe('runAgentTurn', () => {
       const invocationId = `random-${round}`
       const capabilities = new CapabilityRegistry()
       capabilities.define(invocationId, ['lookup'])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const history = new MemoryHistory()
       const fatal = false
       const execution = toolExecutionPort(permits, async (call) => {
@@ -1096,7 +1089,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('dispatch-admission', ['edit_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'must not execute' }))
     const evaluate = vi.fn(async () => ({ kind: 'allow' as const, authorizationVersion: 'v1' }))
     const prepareTool = vi.fn(async (call: { invocationId: string; toolCallId: string; toolName: string }, stage: { kind: 'initial' | 'recheck' }) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: stage.kind === 'initial' ? 'initial-compat' as const : 'recheck' as const }))
@@ -1115,7 +1108,7 @@ describe('runAgentTurn', () => {
     expect(prepareTool).not.toHaveBeenCalled()
     expect(evaluate).not.toHaveBeenCalled()
     expect(acquire).not.toHaveBeenCalled()
-    await expect(permits.consume('never-issued', toolBinding)).resolves.toEqual({ ok: false, reason: 'UNKNOWN' })
+    expect(permits.consumeAndLease('never-issued', toolBinding)).toEqual({ ok: false, reason: 'UNKNOWN' })
     expect(requests[1]).toContainEqual(expect.objectContaining({ role: 'tool', toolCallId: 'retry-write-1', content: 'same edit already failed', isError: true }))
     expect((await history.read('dispatch-admission')).events).toContainEqual(expect.objectContaining({
       kind: 'tool-call-not-dispatched', payload: expect.objectContaining({ toolCallId: 'retry-write-1', reason: 'REPEATED_SEMANTIC_CALL', replayContent: 'same edit already failed' })
@@ -1141,7 +1134,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('thirty-failures', ['edit_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const executed: string[] = []
     const binding = { ...toolBinding, invocationId: 'thirty-failures', capabilityId: 'edit_file' }
     const execution = toolExecutionPort(permits, async (call) => {
@@ -1181,7 +1174,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('semantic-retry-guard', ['edit_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: { error: 'read required' }, replayContent: 'READ_REQUIRED', isError: true }))
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (current) => ({ kind: 'allow' as const, authorizationVersion: current.authorizationVersion }) } })
     const failures = new Map<string, number>()
@@ -1218,7 +1211,7 @@ describe('runAgentTurn', () => {
         yield { type: 'finish', reason: 'stop' }
       }
     } })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('same-batch-calls', ['edit_file'])
     const execute = vi.fn(async (call: { toolCallId: string }) => {
@@ -1257,7 +1250,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('after-observation-failure', ['read_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const observationError = vi.fn()
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'after-observation-failure', history,
@@ -1301,13 +1294,11 @@ describe('runAgentTurn', () => {
     }
     const capabilities = new CapabilityRegistry()
     capabilities.define('async-start-cancel', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const controller = new AbortController()
+    const permits = new InMemoryExecutionPermitStore()    const controller = new AbortController()
     const execute = vi.fn(async () => ({ output: 'must not execute' }))
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => ({ kind: 'allow' as const, authorizationVersion: binding.authorizationVersion }) } })
     const execution = createPermitBoundToolExecutionPort({
-      permits, admission, allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, requestId: 'async-start-cancel', turnId: 'async-start-cancel-turn', invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' as const }),
       execute
     })
@@ -1325,7 +1316,7 @@ describe('runAgentTurn', () => {
     await expect(running).rejects.toMatchObject({ code: 'TURN_CANCELLED' })
 
     expect(execute).not.toHaveBeenCalled()
-    expect(admission.executorEntries).toBe(0)
+    expect(permits.executorEntries).toBe(0)
     const events = (await backingHistory.read('async-start-cancel')).events
     expect(events.some((event) => event.kind === 'tool-call-started' && (event.payload as { toolCallId?: string }).toolCallId === 'async-start-cancel-tool')).toBe(true)
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-not-dispatched', payload: expect.objectContaining({ toolCallId: 'async-start-cancel-tool', reason: 'REQUEST_CANCELLED' }) }))
@@ -1354,7 +1345,7 @@ describe('runAgentTurn', () => {
     }
     const capabilities = new CapabilityRegistry()
     capabilities.define('hosted-timeout', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const controller = new AbortController()
     const host: AgentTurnHost = { createPorts: async ({ invocationId, turnId, routeId, request, sessionTranscriptBaseVersion, sessionTranscriptFailureMessages }) => ({
       registry, routeId, invocationId, ...(turnId ? { turnId } : {}), request, history,
@@ -1397,7 +1388,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['run_script'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const execute = vi.fn(async (_call: { invocationId: string; toolCallId: string; toolName: string }) => ({ output: 'must not execute' }))
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => binding.phase === 'initial-compat'
@@ -1434,7 +1425,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => binding.phase === 'initial-compat'
       ? { kind: 'ask', confirmationId: binding.toolCallId, answerer: 'user', reasonCode: 'read-confirm' }
       : { kind: 'allow', authorizationVersion: binding.authorizationVersion } } })
@@ -1476,7 +1467,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const controller = new AbortController()
     const history = new MemoryHistory()
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => binding.phase === 'initial-compat'
@@ -1519,7 +1510,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['write_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const controller = new AbortController()
     const history = new MemoryHistory()
     const append = history.appendBatch.bind(history)
@@ -1567,7 +1558,7 @@ describe('runAgentTurn', () => {
       yield { type: 'usage', inputTokens: 3, outputTokens: 1 }
       yield { type: 'finish', reason: 'stop' }
     } })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const oldMessage = { role: 'user' as const, content: 'old context' }
     const currentMessage = { role: 'user' as const, content: 'current question' }
     const instructionMessage = { role: 'system' as const, content: 'AGENTS_SENTINEL' }
@@ -1619,7 +1610,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => stream(
       { type: 'text-delta', text: 'answer' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const plannerProjection = vi.fn()
 
     await runAgentTurn({
@@ -1644,7 +1635,7 @@ describe('runAgentTurn', () => {
     ))
     const registry = new ModelProviderRegistry()
     registry.register(route, { providerId: 'fake', stream: providerStream })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const userMessage = { role: 'user' as const, content: 'question' }
 
     await expect(runAgentTurn({
@@ -1670,7 +1661,7 @@ describe('runAgentTurn', () => {
     ))
     const registry = new ModelProviderRegistry()
     registry.register(route, { providerId: 'fake', stream: providerStream })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const userMessage = { role: 'user' as const, content: 'question' }
 
     await expect(runAgentTurn({
@@ -1699,7 +1690,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'result' }))
 
     await expect(runAgentTurn({
@@ -1728,7 +1719,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => stream(
       { type: 'text-delta', text: 'answer' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const issuePermit = vi.spyOn(permits, 'issue')
     const userMessage = { role: 'user' as const, content: 'hello' }
 
@@ -1762,7 +1753,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'terminal-mirror-failure', stream: () => stream(
       { type: 'text-delta', text: 'answer' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const onTurnFinished = vi.fn()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'mirror-failure-invocation', turnId: 'mirror-failure-turn',
@@ -1802,7 +1793,7 @@ describe('runAgentTurn', () => {
       { type: 'text-delta', text: 'durably written' },
       { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const onTurnFinished = vi.fn()
 
     await expect(runAgentTurn({
@@ -1836,7 +1827,7 @@ describe('runAgentTurn', () => {
       { type: 'tool-call', toolCallId: 'park-tool', toolName: 'write_file', input: { path: 'report.md' } },
       { type: 'usage', inputTokens: 2, outputTokens: 1 }, { type: 'finish', reason: 'tool-calls' }
     ) })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const userMessage = { role: 'user' as const, content: 'write the report' }
     const capabilities = new CapabilityRegistry()
     capabilities.define('parked-transcript-invocation', ['write_file'])
@@ -1884,7 +1875,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'recheck-human-todo-invocation'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['write_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const executor = vi.fn(async () => ({ output: 'must not run before todo approval' }))
     let confirmationCount = 0
@@ -1908,7 +1899,7 @@ describe('runAgentTurn', () => {
       prepareTool: async (call, stage) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId,
         capabilityId: call.toolName, phase: stage.kind === 'initial' ? 'initial-compat' as const : 'recheck' as const }),
       toolExecution: createPermitBoundToolExecutionPort({
-        permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+        permits, allowedPhase: 'recheck',
         resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId,
           capabilityId: call.toolName, phase: 'recheck' }),
         execute: async () => executor()
@@ -1938,7 +1929,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'recheck-policy-reask-invocation'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['write_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const executor = vi.fn(async () => ({ output: 'written' }))
     const confirmation = vi.fn(async (_args: { call: { invocationId: string } }) => ({ kind: 'approved' as const, receipt: 'fresh-user-receipt', answerer: 'user' as const }))
@@ -1960,7 +1951,7 @@ describe('runAgentTurn', () => {
           phase: stage.kind === 'initial' ? 'initial-compat' as const : 'recheck' as const }
       },
       toolExecution: createPermitBoundToolExecutionPort({
-        permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+        permits, allowedPhase: 'recheck',
         resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId,
           capabilityId: call.toolName, authorizationVersion: prepareCount > 1 ? 'policy-v2' : 'policy-v1', phase: 'recheck' }),
         execute: async () => executor()
@@ -1988,7 +1979,7 @@ describe('runAgentTurn', () => {
       yield { type: 'text-delta', text: 'partial provider answer' } as const
       throw new Error('provider disconnected')
     } })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'failed-block-message-mirror', turnId: 'failed-block-message-turn',
       sessionId: 'failed-block-message-session', sessionTranscriptBaseVersion: 0, assistantMessageId: 'failed-block-message-assistant',
@@ -2025,7 +2016,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'cancelled-message-mirror', stream: async function* () {
       throw new AgentTurnCancelledError()
     } })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'cancelled-message-mirror', turnId: 'cancelled-message-turn',
@@ -2061,7 +2052,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'interrupted-message-mirror', stream: () => stream(
       { type: 'text-delta', text: 'provider answer' }, { type: 'usage', inputTokens: 1, outputTokens: 2 }, { type: 'finish', reason: 'stop' }
     ) })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'interrupted-message-mirror', turnId: 'interrupted-message-turn',
@@ -2097,7 +2088,7 @@ describe('runAgentTurn', () => {
     ))
     const registry = new ModelProviderRegistry()
     registry.register(route, { providerId: 'fake', stream: providerStream })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const userMessage = { role: 'user' as const, content: 'hello' }
 
     await expect(runAgentTurn({
@@ -2117,7 +2108,7 @@ describe('runAgentTurn', () => {
       { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'tool-calls' }
     ) })
     const history = new MemoryHistory()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
 
@@ -2145,7 +2136,7 @@ describe('runAgentTurn', () => {
       yield { type: 'usage', inputTokens: 2, outputTokens: 1 }
       yield { type: 'finish', reason: 'stop' }
     } })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'request-outbox', history,
@@ -2170,7 +2161,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => stream(
       { type: 'text-delta', text: 'answer' }, { type: 'usage', inputTokens: 2, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const prepareContextBoundaryEvidence = vi.fn(async () => ({ sessionLedger: {
       location: { workDir: '/workspace', sessionId: 'response-projection', createdAt: 123 },
       requestContext: { requestId: 'response-projection:round:1', attempt: 1, contextUsage: { pressureTokens: 3 } }
@@ -2196,7 +2187,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => stream(
       { type: 'text-delta', text: 'answer' }, { type: 'usage', inputTokens: 2, outputTokens: 1 }, { type: 'finish', reason: 'stop' }
     ) })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const prepareUsageAttribution = vi.fn(() => ({ contentTokens: 7 }))
     const recordProviderAttemptUsage = vi.fn()
 
@@ -2224,7 +2215,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const onModelChunk = vi.fn()
     const onTurnFailed = vi.fn()
     const recordProviderAttemptUsage = vi.fn()
@@ -2258,7 +2249,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-usage-failure', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-usage-failure', history,
@@ -2287,7 +2278,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-window-reset', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const boundaryCommitOrder: string[] = []
     let preparedBinding: PermitBinding | undefined
@@ -2305,7 +2296,7 @@ describe('runAgentTurn', () => {
         return binding
       },
       toolExecution: createPermitBoundToolExecutionPort({
-        permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+        permits, allowedPhase: 'recheck',
         resolveExpected: async () => ({ ...preparedBinding!, phase: 'recheck' }),
         execute: async () => ({ output: 'found it' })
       }),
@@ -2335,7 +2326,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-boundary-ledger', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const execute = vi.fn(async () => ({ output: 'must not dispatch' }))
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => ({ kind: 'allow' as const, authorizationVersion: binding.authorizationVersion }) } })
@@ -2354,7 +2345,7 @@ describe('runAgentTurn', () => {
         preparedBinding = binding
         return binding
       },
-      toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck', resolveExpected: async () => ({ ...preparedBinding!, phase: 'recheck' }), execute: async () => execute() }), maxModelTurns: 2, history, contextProjectionCommitter,
+      toolExecution: createPermitBoundToolExecutionPort({ permits, allowedPhase: 'recheck', resolveExpected: async () => ({ ...preparedBinding!, phase: 'recheck' }), execute: async () => execute() }), maxModelTurns: 2, history, contextProjectionCommitter,
       planContextReplacement: async ({ phase, messages }) => phase === 'turn-boundary' ? ({
         messages,
         historyPayload: { checkpoint: { compactionId: 'compaction' }, sessionLedger: { location: { workDir: '/workspace', sessionId: 'session', createdAt: 1 }, start: { compactionId: 'compaction' }, summary: { compactionId: 'compaction' } } }
@@ -2385,7 +2376,7 @@ describe('runAgentTurn', () => {
     }
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const onModelChunk = vi.fn()
     const onTurnFailed = vi.fn()
 
@@ -2419,8 +2410,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-terminal-fails', history,
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       observer: { onTurnFinished }
     })).rejects.toThrow('injected terminal History failure')
 
@@ -2452,8 +2443,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-terminal-ack-lost', history,
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       sessionLedgerForInvocationTerminal: async () => ({ stepId: 'terminal-step' }),
       observer: { onTurnFinished }
     })).resolves.toMatchObject({ text: 'committed answer' })
@@ -2474,7 +2465,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const order: string[] = []
     const recoverProviderAttempt = vi.fn(async ({ messages, error }: { messages: readonly CanonicalModelMessage[]; error?: unknown }) => error
       ? { reasonCode: 'CONTEXT_OVERFLOW', messages, plannedWaitMs: 500, retryEvent: { attempt: 1, code: 'provider_context_overflow' } }
@@ -2550,7 +2541,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-retry-budget', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const recoverProviderAttempt = vi.fn(async ({ messages, attempt, recoveryCounts, error }: { messages: readonly CanonicalModelMessage[]; attempt: number; recoveryCounts: { transient: number; idleTimeout: number; overflow: number; effort: number }; error?: unknown }) => error ? ({
       kind: 'retry' as const, reasonCode: 'PROVIDER_SERVER_ERROR', messages, maxAttempts: 5,
       recoveryKind: (error as { recoveryKind: 'transient' | 'idle-timeout' | 'overflow' | 'effort' }).recoveryKind, plannedWaitMs: 0,
@@ -2598,7 +2589,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-retry-exhausted', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const recoverProviderAttempt = vi.fn(async ({ messages, attempt }: { messages: readonly CanonicalModelMessage[]; attempt: number }) => attempt < 3
       ? { kind: 'retry' as const, reasonCode: 'PROVIDER_SERVER_ERROR', messages, maxAttempts: 3, retryEvent: { attempt, code: 'provider_server_error' } }
       : { kind: 'reject' as const, reasonCode: 'PROVIDER_RETRY_EXHAUSTED' })
@@ -2623,7 +2614,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-retry-cancel', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const controller = new AbortController()
     const recoverProviderAttempt = vi.fn(async ({ messages }: { messages: readonly CanonicalModelMessage[] }) => ({
       kind: 'retry' as const, reasonCode: 'PROVIDER_RATE_LIMIT', messages, maxAttempts: 3, retryAfterMs: 10_000,
@@ -2660,7 +2651,7 @@ describe('runAgentTurn', () => {
     }
     const capabilities = new CapabilityRegistry()
     capabilities.define('retry-schedule-failure', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const waits: number[] = []
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'retry-schedule-failure', history,
@@ -2691,7 +2682,7 @@ describe('runAgentTurn', () => {
     }
     const capabilities = new CapabilityRegistry()
     capabilities.define('retry-result-failure', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const recoverProviderAttempt = vi.fn(async ({ error, messages }: { error?: unknown; messages: readonly CanonicalModelMessage[] }) => error
       ? ({ kind: 'retry' as const, reasonCode: 'PROVIDER_RATE_LIMIT', messages, maxAttempts: 3, recoveryKind: 'transient' as const, retryEvent: { attempt: 1, code: 'provider_rate_limit' } })
       : undefined)
@@ -2717,7 +2708,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-retry-exact-wait', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const controller = new AbortController()
     const originalSetTimeout = globalThis.setTimeout
     const scheduledDelays: number[] = []
@@ -2757,7 +2748,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-retry-single-cap', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const now = Date.parse('2026-10-30T00:00:00.000Z')
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-retry-single-cap', history,
@@ -2788,7 +2779,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'shared-retry-budget'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const waits: number[] = []
     const recoveryInputs: Array<{ modelTurn: number; waitBudgetRemainingMs: number }> = []
@@ -2830,7 +2821,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const waits: number[] = []
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId, history,
@@ -2862,7 +2853,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const budgets: number[] = []
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId, history,
@@ -2897,7 +2888,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const inputs: Array<{ waitBudgetRemainingMs: number; kind: string }> = []
     let monotonicNow = 0
     const result = await runAgentTurn({
@@ -2947,7 +2938,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-recovery-gate', ['write_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'written' }))
     const beforeDispatchLease = vi.fn(async () => ({ kind: 'reject' as const, reasonCode: 'VERIFY_ONLY_UNREVIEWED_CAPABILITY', message: 'unresolved effect' }))
     await expect(runAgentTurn({
@@ -2976,7 +2967,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-effort-fallback', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const order: string[] = []
     const recoverProviderAttempt = vi.fn(async ({ messages, error }: { messages: readonly CanonicalModelMessage[]; error?: unknown }) => error
       ? { reasonCode: 'EFFORT_UNSUPPORTED', messages, requestPatch: { thinking: { enabled: true } }, recordTranscriptCompaction: false, retryEvent: { attempt: 1, code: 'effort_unsupported' } }
@@ -3015,7 +3006,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-output-recovery', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const runtimeMessage: CanonicalModelMessage = { role: 'user', content: '[runtime output recovery] continue the original request' }
     const recoverOutputLimit = vi.fn(async () => ({ continuation: runtimeMessage }))
     const onOutputRecovery = vi.fn()
@@ -3050,7 +3041,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-thinking-output-recovery', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-thinking-output-recovery', request: { messages: [{ role: 'user', content: 'answer' }], maxTokens: 10 },
       safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
@@ -3083,7 +3074,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-tool-output-recovery', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'tool result' }))
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-tool-output-recovery', request: { messages: [{ role: 'user', content: 'answer with lookup' }], maxTokens: 10 },
@@ -3114,7 +3105,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-exhausted-text-output', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const recoverOutputLimit = vi.fn(async ({ attempt }: { attempt: number }) => attempt < 3
       ? { continuation: { role: 'user' as const, content: 'continue the original answer' } }
       : undefined)
@@ -3150,7 +3141,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-truncated-tool', ['write_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'should never execute' }))
     const sessionLedgerEvents: Array<{ kind: string; payload: Record<string, unknown> }> = []
 
@@ -3183,7 +3174,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-exhausted-output', ['write_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const prepareTool = vi.fn(async () => toolBinding)
 
     await expect(runAgentTurn({
@@ -3217,7 +3208,7 @@ describe('runAgentTurn', () => {
     }
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10 },
       safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
@@ -3235,7 +3226,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: providerStream })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const requiredUserMessage = { id: 'current', message: { role: 'user' as const, content: 'current question' } }
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', currentUserMessageId: 'current', requiredUserMessage,
@@ -3256,7 +3247,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const controller = new AbortController()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 10, signal: controller.signal },
@@ -3279,7 +3270,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: providerStream })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const recoverProviderAttempt = vi.fn(async ({ messages, error }: { messages: readonly CanonicalModelMessage[]; error?: unknown }) => error
       ? { reasonCode: 'CONTEXT_OVERFLOW', messages }
       : undefined)
@@ -3306,7 +3297,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const user = { role: 'user' as const, content: 'current question' }
     const recoverProviderAttempt = vi.fn(async ({ response, messages }: { response?: { usage: { inputTokens: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number } }; messages: readonly CanonicalModelMessage[] }) =>
       response?.usage.cacheReadInputTokens === 15 ? { kind: 'retry' as const, reasonCode: 'SILENT_CONTEXT_OVERFLOW', messages } : undefined)
@@ -3351,7 +3342,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const recordProviderAttemptUsage = vi.fn()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [{ role: 'user', content: 'question' }], maxTokens: 10 },
@@ -3376,7 +3367,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const observedFailure = vi.fn(() => { throw new Error('observer failure') })
     const diagnostic = vi.fn()
     const history = new MemoryHistory()
@@ -3411,7 +3402,7 @@ describe('runAgentTurn', () => {
     }
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const discardError = new Error('injected prepared cleanup failure')
     const discarded = vi.fn(async () => { throw discardError })
     const observerError = vi.fn()
@@ -3443,7 +3434,7 @@ describe('runAgentTurn', () => {
       { kind: 'invocation-context-committed', payload: { messages: [userMessage] } },
       { kind: 'model-response-committed', payload: { message: assistantMessage, finishReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 } } }
     ])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('host-seeded', ['lookup', 'run_shell'])
     const preparedInputs: Record<string, unknown>[] = []
@@ -3502,7 +3493,7 @@ describe('runAgentTurn', () => {
       const writer = new InvocationHistoryWriter(history, { invocationId, turnId: 'turn-seeded' })
       await writer.append(seedEvents)
     }
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'should not execute' }))
     const capabilities = new CapabilityRegistry()
     capabilities.define('host-seeded-mismatch', ['lookup'])
@@ -3545,7 +3536,7 @@ describe('runAgentTurn', () => {
       { kind: 'model-response-committed', payload: { message: assistantMessage, finishReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 } } },
       { kind: 'tool-call-started', payload: { toolCallId: 'already-started', toolName: 'lookup' } }
     ])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'duplicate side effect' }))
     const capabilities = new CapabilityRegistry()
     capabilities.define('host-seeded-started-inv', ['lookup'])
@@ -3574,7 +3565,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => rounds.shift()! })
     const capabilities = new CapabilityRegistry()
     capabilities.define('hosted-dynamic-inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const policyBindings: string[] = []
     const execute = vi.fn(async () => ({ output: 'result' }))
     const host: AgentTurnHost = {
@@ -3610,7 +3601,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('hosted-recheck-deny-inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'must not execute' }))
     const phases: string[] = []
     const host: AgentTurnHost = {
@@ -3649,7 +3640,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [{ role: 'user', content: 'find' }], maxTokens: 100 },
       safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => ({ kind: 'allow', authorizationVersion: binding.authorizationVersion }) } }),
@@ -3670,7 +3661,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: (call) => { requestMessages.push([...call.request.messages]); return rounds.shift()! } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const order: string[] = []
     const requestMessages: unknown[][] = []
@@ -3716,7 +3707,7 @@ describe('runAgentTurn', () => {
     ) })
     const requiredUserMessage = { id: 'user-current', message: { role: 'user' as const, content: 'current request' } }
     const planner = vi.fn(async () => undefined)
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', currentUserMessageId: requiredUserMessage.id, requiredUserMessage,
       request: { messages: [{ role: 'user', content: 'current request' }], maxTokens: 100 },
@@ -3736,7 +3727,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'must not run' }))
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [{ role: 'user', content: 'find' }], maxTokens: 100 },
@@ -3762,7 +3753,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('compact-then-fail', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'compact-then-fail', history: backing,
       request: { messages: [{ role: 'user', content: 'find' }], maxTokens: 100 },
@@ -3797,7 +3788,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'must not run' }))
 
     await expect(runAgentTurn({
@@ -3834,11 +3825,11 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => rounds.shift()! })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['write'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let active = 0
     let maximumActive = 0
     const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; signal?: AbortSignal }, { output: unknown }>({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async () => {
         active += 1
@@ -3873,14 +3864,14 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: (call) => { modelMessages.push([...call.request.messages]); return rounds.shift()! } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const observerFinishedIds: string[] = []
     const observerSawCommitted: boolean[] = []
     let active = 0
     let maximumActive = 0
     const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown>; signal?: AbortSignal }, { output: unknown }>({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (call) => {
         active += 1
@@ -3928,11 +3919,11 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => rounds.shift()! })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['write'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let active = 0
     let maximumActive = 0
     const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown>; signal?: AbortSignal }, { output: unknown }>({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async () => {
         active += 1
@@ -3965,7 +3956,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => rounds.shift()! })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['write'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let ownerStarted!: () => void
     let waiterPrepared!: () => void
     let releaseOwner!: () => void
@@ -3976,7 +3967,7 @@ describe('runAgentTurn', () => {
     let waiterRecheckedAfterOwner = false
     let executorCalls = 0
     const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; signal?: AbortSignal }, { output: unknown }>({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (call) => {
         executorCalls += 1
@@ -4022,7 +4013,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: (call) => { requests.push([...call.request.messages]); return rounds.shift()! } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', history,
@@ -4059,11 +4050,11 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const started: string[] = []
     const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown>; signal?: AbortSignal }, { output: unknown }>({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (call) => {
         started.push(call.toolCallId)
@@ -4099,14 +4090,14 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     let releaseUncertain!: () => void
     const uncertainGate = new Promise<void>((resolve) => { releaseUncertain = resolve })
     const started: string[] = []
     const dispatchDiagnostics: Array<{ modelTurn: number; reason: string; attemptedCount: number; undispatchedToolCallIds: readonly string[] }> = []
     const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown>; signal?: AbortSignal }, { output: unknown }>({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (call) => {
         started.push(call.toolCallId)
@@ -4159,13 +4150,13 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('resume', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     let releaseSlow!: () => void
     const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve })
     const started: string[] = []
     const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown>; signal?: AbortSignal }, { output: unknown }>({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (call) => {
         started.push(call.toolCallId)
@@ -4203,7 +4194,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('barrier', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     let releaseA!: () => void
     let releaseB!: () => void
@@ -4211,7 +4202,7 @@ describe('runAgentTurn', () => {
     const gateB = new Promise<void>((resolve) => { releaseB = resolve })
     const started: string[] = []
     const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown>; signal?: AbortSignal }, { output: unknown }>({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (call) => {
         started.push(call.toolCallId)
@@ -4260,8 +4251,8 @@ describe('runAgentTurn', () => {
     }
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history
     })).rejects.toMatchObject({ code: 'INVALID_MODEL_STREAM' })
     expect(history.appendBatch).toHaveBeenCalledTimes(4)
   })
@@ -4282,8 +4273,8 @@ describe('runAgentTurn', () => {
     const onTurnFinished = vi.fn()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history,
       observer: { onTurnFinished }
     })).rejects.toThrow('history append failed (invocation-completed): history unavailable')
     expect(onTurnFinished).not.toHaveBeenCalled()
@@ -4296,8 +4287,8 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'output-projection-fails', request: { messages: [], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history,
       observer: { onTurnOutputReady: async () => { throw new Error('assistant checkpoint unavailable') } }
     })).rejects.toThrow('host response projection failed: assistant checkpoint unavailable')
     expect((await history.read('output-projection-fails')).events.at(-1)).toMatchObject({
@@ -4329,7 +4320,7 @@ describe('runAgentTurn', () => {
     }
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const executed = vi.fn(async () => ({ output: 'side effect completed' }))
 
     await expect(runAgentTurn({
@@ -4360,7 +4351,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const executed = vi.fn(async () => { throw new Error('executor failed after partial side effect') })
 
     await expect(runAgentTurn({
@@ -4391,7 +4382,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', turnId: 'turn-history',
@@ -4430,7 +4421,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [{ role: 'user', content: 'go' }], maxTokens: 100 },
       safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => ({ kind: 'allow', authorizationVersion: binding.authorizationVersion }) } }),
@@ -4454,8 +4445,8 @@ describe('runAgentTurn', () => {
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', turnId: 'turn',
       request: { messages: [{ role: 'user', content: 'question' }], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history,
       observer: { onModelResponseCommitted: async (response) => {
         const snapshot = await history.read('inv')
         observed.push({ committedKinds: snapshot.events.map(({ kind }) => kind), message: response.message })
@@ -4489,8 +4480,8 @@ describe('runAgentTurn', () => {
     }
     await runAgentTurn({
       registry, routeId: routeProfile.routeId, invocationId: 'inv-request-snapshot', request,
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history
     })
 
     const snapshot = await history.read('inv-request-snapshot')
@@ -4551,8 +4542,8 @@ describe('runAgentTurn', () => {
     }
     await expect(runAgentTurn({
       registry, routeId: alternateRoute.routeId, invocationId: 'inv-resume-snapshot', request,
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history
     })).rejects.toThrow(/History request snapshot/)
     expect(providerStream).not.toHaveBeenCalled()
   })
@@ -4573,7 +4564,7 @@ describe('runAgentTurn', () => {
       { kind: 'invocation-context-committed', payload: { messages: [{ role: 'user', content: 'original' }] } },
       { kind: terminalKind, payload: terminalPayload }
     ])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-terminal-reentry', history,
       request: { messages: [{ role: 'user', content: 'try again as same invocation' }], maxTokens: 10 },
@@ -4599,8 +4590,8 @@ describe('runAgentTurn', () => {
 
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 32 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history
     })).rejects.toMatchObject({ kinds: ['invocation-context-committed'] })
     expect(providerStream).not.toHaveBeenCalled()
   })
@@ -4616,8 +4607,8 @@ describe('runAgentTurn', () => {
         { role: 'user', content: 'previous' }, { role: 'user', content: 'current request' }, { role: 'user', content: 'auxiliary skill context' }
       ], maxTokens: 100 }, currentUserMessageId: 'user-current',
       requiredUserMessage: { id: 'user-current', message: { role: 'user', content: 'current request' } },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history
     })
     const { events } = await history.read('inv')
     expect(events[0]?.payload).toMatchObject({
@@ -4636,8 +4627,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', currentUserMessageId: 'user-current',
       request: { messages: [{ role: 'user', content: 'request' }], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history
     })).rejects.toThrow('explicit canonical required user message')
     expect((await history.read('inv')).events.map(({ kind }) => kind)).toEqual(['invocation-failed'])
   })
@@ -4652,8 +4643,8 @@ describe('runAgentTurn', () => {
     const onObservationError = vi.fn()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [{ role: 'user', content: 'question' }], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1, history,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1, history,
       observer: {
         onModelResponseCommitted: async () => { throw new Error('UI projection failed') },
         onObservationError
@@ -4672,7 +4663,7 @@ describe('runAgentTurn', () => {
       { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'tool-calls' }
     ) })
     const history = new MemoryHistory()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'must not run' }))
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
@@ -4700,7 +4691,7 @@ describe('runAgentTurn', () => {
       { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'tool-calls' }
     ) })
     const history = new MemoryHistory()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'must not run' }))
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-tool-start-projection', ['lookup'])
@@ -4728,7 +4719,7 @@ describe('runAgentTurn', () => {
       : stream({ type: 'text-delta', text: 'must not request' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }))
     registry.register(route, { providerId: 'fake', stream: providerStream })
     const history = new MemoryHistory()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'already executed' }))
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-tool-finish-projection', ['lookup'])
@@ -4760,8 +4751,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-request-projection-fails', history,
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 20 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       observer: {
         onModelRequest: async () => { throw new Error('request ledger projection failed') },
         criticalModelRequestProjection: true
@@ -4787,8 +4778,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-critical-usage', history,
       request: { messages: [{ role: 'user', content: 'question' }], maxTokens: 50 },
-      safetyGate: new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       recordProviderAttemptUsage,
       observer: { criticalModelAttemptUsageProjection: true }
     })).rejects.toThrow('usage ledger projection failed')
@@ -4813,8 +4804,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-critical-discarded-usage', history,
       request: { messages: [{ role: 'user', content: 'question' }], maxTokens: 10 },
-      safetyGate: new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       recordProviderAttemptUsage,
       observer: { criticalModelAttemptUsageProjection: true },
       recoverProviderAttempt: async () => ({ kind: 'retry', reasonCode: 'SILENT_CONTEXT_OVERFLOW', messages: [{ role: 'user', content: 'question' }] })
@@ -4839,8 +4830,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-retry-projection-fails', history,
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 20 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       recoverProviderAttempt: async ({ messages }) => ({ reasonCode: 'CONTEXT_OVERFLOW', messages }),
       observer: { onModelRequest, criticalModelRequestProjection: true }
     })).rejects.toThrow('retry request ledger projection failed')
@@ -4861,8 +4852,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-retry-event-fails', history,
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 20 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       recoverProviderAttempt: async ({ messages }) => ({ reasonCode: 'CONTEXT_OVERFLOW', messages, retryEvent: { attempt: 1, code: 'provider_context_overflow' } }),
       observer: {
         onModelRequest: vi.fn(),
@@ -4885,8 +4876,8 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-retry-event-callback-missing',
       request: { messages: [{ role: 'user', content: 'hello' }], maxTokens: 20 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       recoverProviderAttempt: async ({ messages }) => ({ reasonCode: 'CONTEXT_OVERFLOW', messages, retryEvent: { attempt: 1, code: 'provider_context_overflow' } }),
       observer: { onModelRequest: vi.fn(), criticalModelRequestProjection: true }
     })).rejects.toThrow('critical model request projection requires onProviderRetry')
@@ -4902,7 +4893,7 @@ describe('runAgentTurn', () => {
     ))
     registry.register(route, { providerId: 'fake', stream: providerStream })
     const history = new MemoryHistory()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv-missing-critical-projection', history,
@@ -4933,9 +4924,9 @@ describe('runAgentTurn', () => {
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', history,
       request: { messages: [], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate } }),
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate } }),
       prepareTool: vi.fn(async (call, stage) => ({ ...toolBinding, toolCallId: call.toolCallId, phase: stage.kind === 'initial' ? 'initial-compat' as const : 'recheck' as const })),
-      toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), execute), maxModelTurns: 1
+      toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), execute), maxModelTurns: 1
     })).rejects.toThrow('injected response history failure')
     expect(evaluate).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
@@ -4950,8 +4941,8 @@ describe('runAgentTurn', () => {
   it('lets the SDK own a hosted invocation turn and rejects ports for another invocation', async () => {
     const registry = new ModelProviderRegistry()
     registry.register(route, { providerId: 'fake', stream: () => stream({ type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }) })
-    const gate = new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } })
-    const permits = new InMemorySafetyPermitStore()
+    const gate = new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } })
+    const permits = new InMemoryExecutionPermitStore()
     const execution = toolExecutionPort(permits, vi.fn(async () => ({ output: null })))
     const resourceLocks = new ResourceLockRegistry()
     const ports = { registry, routeId: route.routeId, invocationId: 'inv', turnId: 'turn-1', request: { maxTokens: 100 }, safetyGate: gate, prepareTool: vi.fn(), toolExecution: execution, maxModelTurns: 2, maxConcurrentTools: 3, resourceLocks, toolResourceKeys: () => ['workspace:/hosted'] }
@@ -4976,7 +4967,7 @@ describe('runAgentTurn', () => {
       requestMessages.push([...call.request.messages])
       return stream({ type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' })
     } })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const planner = vi.fn(async ({ phase }: import('../src/turn').ContextReplacementPlanInput) => phase === 'turn-boundary' ? undefined : undefined)
     const ports = {
       registry, routeId: route.routeId, invocationId: 'inv', request: { maxTokens: 100 },
@@ -5034,7 +5025,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = toolExecutionPort(permits, async () => {
       registry.register(routeB, { providerId: 'provider-b', stream: replacementStream })
       return { output: 'tool result committed' }
@@ -5057,7 +5048,7 @@ describe('runAgentTurn', () => {
       stream({ type: 'text-delta', text: 'done' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' })
     ]
     registry.register(route, { providerId: 'fake', stream: () => rounds.shift()! })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
     const history = new MemoryHistory()
@@ -5073,7 +5064,7 @@ describe('runAgentTurn', () => {
       registry, routeId: route.routeId, invocationId: 'inv', history, request: { messages: [], maxTokens: 100 },
       safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => ({ kind: 'allow', authorizationVersion: binding.authorizationVersion }) } }),
       prepareTool: vi.fn(async (call, stage) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: stage.kind === 'initial' ? 'initial-compat' as const : 'recheck' as const })),
-      toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(), resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }), execute: async () => ({ output: 'result' }) }),
+      toolExecution: createPermitBoundToolExecutionPort({ permits, resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }), execute: async () => ({ output: 'result' }) }),
       maxModelTurns: 2, observer
     })
     expect(observer.onModelChunk.mock.calls.map(([chunk]) => (chunk as { type: string }).type)).toEqual(['text-delta', 'tool-call', 'usage', 'text-delta', 'usage'])
@@ -5092,8 +5083,8 @@ describe('runAgentTurn', () => {
     const reported = vi.fn()
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       observer: { onModelChunk: async () => { throw new Error('ui projection unavailable') }, onObservationError: reported }
     })
     expect(result.text).toBe('ok')
@@ -5105,8 +5096,8 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: () => stream({ type: 'text-delta', text: 'still completed' }, { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'stop' }) })
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1,
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1,
       observer: { onModelChunk: async () => { throw new Error('UI unavailable') }, onObservationError: async () => { throw new Error('telemetry unavailable') } }
     })
     expect(result.text).toBe('still completed')
@@ -5121,7 +5112,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: vi.fn(() => streams.shift()!) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const gate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'allow', authorizationVersion: 'auth-v1' }) } })
     const order: string[] = []
     const result = await runAgentTurn({
@@ -5162,8 +5153,8 @@ describe('runAgentTurn', () => {
     }
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [imageMessage], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1
     })
     expect(captured[0]).toEqual([imageMessage])
     expect(result.messages[0]).toEqual(imageMessage)
@@ -5179,7 +5170,7 @@ describe('runAgentTurn', () => {
     registry.register(route, { providerId: 'fake', stream: (call) => { providerRequests.push(call.request.messages); return streams.shift()! } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const approvalContext = { facts: { summary: 'safe read', targets: ['/workspace/a.txt'] }, approvedFactIds: [{ factId: 'fact-file' }] }
     const decisions = [
@@ -5189,9 +5180,7 @@ describe('runAgentTurn', () => {
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => decisions.shift()! } })
     const events: string[] = []
     const execution = createPermitBoundToolExecutionPort({
-      permits,
-      admission: new InMemoryExecutionAdmissionCoordinator(),
-      allowedPhase: 'recheck',
+      permits,      allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (_call, signal) => { events.push(`execute:${!signal.aborted}`); return { output: { storedFact: 'structured result' }, replayContent: 'tool result', auditRef: 'audit:approval-1' } }
     })
@@ -5247,7 +5236,7 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['custom_write'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => binding.phase === 'initial-compat'
       ? { kind: 'ask', confirmationId: binding.toolCallId, answerer: 'user', reasonCode: 'write-confirm', context: { facts: { actionClass: 'write' } } }
       : { kind: 'allow', authorizationVersion: binding.authorizationVersion } } })
@@ -5302,7 +5291,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const decisions = [
       { kind: 'ask' as const, confirmationId: 'confirm-1', answerer: 'user' as const, reasonCode: 'needs-confirmation' },
@@ -5314,7 +5303,7 @@ describe('runAgentTurn', () => {
       registry, routeId: route.routeId, invocationId: 'inv', history, request: { messages: [], maxTokens: 10 }, safetyGate,
       prepareTool: async (_call, stage) => ({ ...toolBinding, phase: stage.kind === 'initial' ? 'initial-compat' : 'recheck' }),
       confirmation: async () => ({ kind: 'approved', receipt: 'receipt-1' }),
-      toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      toolExecution: createPermitBoundToolExecutionPort({ permits, allowedPhase: 'recheck',
         resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
         execute: async (call, signal) => { execute(call, signal); return { output: 'must not run' } } }),
       maxModelTurns: 2
@@ -5339,7 +5328,7 @@ describe('runAgentTurn', () => {
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
     const evaluate = vi.fn(async () => ({ kind: 'allow' as const, authorizationVersion: 'auth-v1' }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate } })
     const execute = vi.fn(async (_call: unknown, _signal: AbortSignal) => ({ output: 'must not run' }))
     let prepareCount = 0
@@ -5367,7 +5356,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'unrelated-policy-change'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: 'fresh policy permits execution' }))
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId, request: { messages: [], maxTokens: 16 },
@@ -5378,7 +5367,7 @@ describe('runAgentTurn', () => {
         inputSnapshotHash: 'same-input', authorizationVersion: stage.kind === 'initial' ? 'before' : 'after',
         phase: stage.kind === 'initial' ? 'initial-compat' as const : 'recheck' as const }),
       toolExecution: createPermitBoundToolExecutionPort({
-        permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+        permits, allowedPhase: 'recheck',
         resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId,
           capabilityId: call.toolName, inputSnapshotHash: 'same-input', authorizationVersion: 'after', phase: 'recheck' }),
         execute
@@ -5399,7 +5388,7 @@ describe('runAgentTurn', () => {
     const invocationId = `pending-policy-${nextAction}`
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const execute = vi.fn(async () => ({ output: 'policy revalidated' }))
     let notifyPolicyChange!: () => void
@@ -5428,7 +5417,7 @@ describe('runAgentTurn', () => {
         toolCallId: call.toolCallId, capabilityId: call.toolName, authorizationVersion: stage.kind === 'initial' ? 'policy-v1' : 'policy-v2',
         phase: stage.kind === 'initial' ? 'initial-compat' as const : 'recheck' as const }),
       toolExecution: createPermitBoundToolExecutionPort({
-        permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+        permits, allowedPhase: 'recheck',
         resolveExpected: async (call) => ({ ...toolBinding, requestId: invocationId, invocationId: call.invocationId,
           toolCallId: call.toolCallId, capabilityId: call.toolName, authorizationVersion: 'policy-v2', phase: 'recheck' }),
         execute
@@ -5462,9 +5451,7 @@ describe('runAgentTurn', () => {
     const invocationId = 'claim-policy-recheck'
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const history = new MemoryHistory()
+    const permits = new InMemoryExecutionPermitStore()    const history = new MemoryHistory()
     const execute = vi.fn(async () => ({ output: 'executed once under fresh policy' }))
     const confirmation = vi.fn(async (_args: { call: { invocationId: string } }) => {
       return { kind: 'approved' as const, receipt: 'fresh-policy-approval', answerer: 'user' as const }
@@ -5484,7 +5471,7 @@ describe('runAgentTurn', () => {
       }
     } })
     const baseExecution = createPermitBoundToolExecutionPort({
-      permits, admission, allowedPhase: 'recheck', resolveExpected: async () => latestBinding,
+      permits, allowedPhase: 'recheck', resolveExpected: async () => latestBinding,
       currentAuthorizationVersion: () => authorizationVersion,
       subscribeAuthorizationChange: (_call, listener) => { authorizationListener = listener; return () => undefined },
       execute
@@ -5554,9 +5541,7 @@ describe('runAgentTurn', () => {
     const inputSnapshotHash = createHash('sha256').update(JSON.stringify(input)).digest('hex')
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const history = new MemoryHistory()
+    const permits = new InMemoryExecutionPermitStore()    const history = new MemoryHistory()
     const execute = vi.fn(async () => ({ output: 'executed once under fresh Electron policy' }))
     let authorizationVersion = 'policy-v1'
     let authorizationListener!: () => void
@@ -5582,7 +5567,7 @@ describe('runAgentTurn', () => {
       markAgentSdkSafetyDecisionConfirmed(policy, { invocationId, toolCallId: 'electron-policy-claim-call' }, 'user')
       return { kind: 'approved' as const, receipt: 'fresh-policy-approval', answerer: 'user' as const }
     })
-    const baseExecution = createPermitBoundToolExecutionPort({ permits, admission, allowedPhase: 'recheck',
+    const baseExecution = createPermitBoundToolExecutionPort({ permits, allowedPhase: 'recheck',
       resolveExpected: async () => latestBinding, currentAuthorizationVersion: () => authorizationVersion,
       subscribeAuthorizationChange: (_call, listener) => { authorizationListener = listener; return () => undefined }, execute })
     let invalidatedAtClaim = false
@@ -5632,7 +5617,7 @@ describe('runAgentTurn', () => {
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
     const controller = new AbortController()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const settle = vi.spyOn(permits, 'settle')
     const history = new MemoryHistory()
     const issuePermit = permits.issue.bind(permits)
@@ -5665,14 +5650,12 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'allow', authorizationVersion: 'auth-v1' }) } })
+    const permits = new InMemoryExecutionPermitStore()    const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'allow', authorizationVersion: 'auth-v1' }) } })
     const controller = new AbortController()
     let markEntered!: () => void
     const entered = new Promise<void>((resolve) => { markEntered = resolve })
     const toolExecution = createPermitBoundToolExecutionPort({
-      permits, admission, allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (_call, signal) => {
         markEntered()
@@ -5689,8 +5672,8 @@ describe('runAgentTurn', () => {
     controller.abort()
     const outcome = await Promise.race([turn.then(() => 'completed', (error: unknown) => error), new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 25))])
     expect(outcome).toMatchObject({ code: 'TURN_CANCELLED' })
-    expect(admission.activeLeaseCount('req')).toBe(0)
-    expect([...admission.closedOutcomes.values()]).toEqual(['unknown-after-dispatch'])
+    expect(permits.activeLeaseCount('req')).toBe(0)
+    expect([...permits.closedOutcomes.values()]).toEqual(['unknown-after-dispatch'])
     const interruptedSnapshot = await history.read('inv')
     expect(interruptedSnapshot.events.map(({ kind }) => kind)).toEqual(['invocation-context-committed', 'model-request-started', 'provider-attempt-result', 'model-response-committed', 'tool-call-started', 'tool-call-finished', 'invocation-interrupted'])
     expect(interruptedSnapshot.events.at(-2)?.payload).toMatchObject({ executionOutcome: 'unknown-after-dispatch', executorEntry: 'entered', invocationDisposition: 'cancelled' })
@@ -5707,16 +5690,14 @@ describe('runAgentTurn', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('lifecycle-priority', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const history = new MemoryHistory()
+    const permits = new InMemoryExecutionPermitStore()    const history = new MemoryHistory()
     let invalidateRevocation!: () => void
     let invalidateAuthorization!: () => void
     let resolveInvalidated!: () => void
     const invalidated = new Promise<void>((resolve) => { resolveInvalidated = resolve })
     let authorizationVersion = 'auth-v1'
     const execution = createPermitBoundToolExecutionPort({
-      permits, admission, allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       currentAuthorizationVersion: () => authorizationVersion,
       subscribeRevocation: (_call, listener) => { invalidateRevocation = listener; return () => undefined },
@@ -5741,7 +5722,7 @@ describe('runAgentTurn', () => {
     expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { status: 'interrupted' } })
     expect(events.find((event) => event.kind === 'tool-call-finished')?.payload).toMatchObject({ executionOutcome: 'unknown-after-dispatch', executorEntry: 'entered', invocationDisposition: 'authorization-invalidated' })
     resolveInvalidated()
-    await vi.waitFor(() => expect(admission.activeLeaseCount('req', 'lifecycle-priority')).toBe(0))
+    await vi.waitFor(() => expect(permits.activeLeaseCount('req', 'lifecycle-priority')).toBe(0))
   })
 
   it('fails closed and never executes when policy denies a tool', async () => {
@@ -5752,7 +5733,7 @@ describe('runAgentTurn', () => {
     ) })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const gate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } })
     const executeTool = vi.fn()
     await expect(runAgentTurn({ registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 10 }, safetyGate: gate,
@@ -5767,10 +5748,10 @@ describe('runAgentTurn', () => {
       { type: 'tool-call', toolCallId: 'same', toolName: 'lookup', input: {} },
       { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'tool-calls' }
     ) })
-    const safetyGate = new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } })
+    const safetyGate = new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } })
     const prepareTool = vi.fn()
     await expect(runAgentTurn({ registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 10 }, safetyGate,
-      prepareTool, toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1 })).rejects.toThrow('empty or duplicate tool-call id')
+      prepareTool, toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1 })).rejects.toThrow('empty or duplicate tool-call id')
     expect(prepareTool).not.toHaveBeenCalled()
   })
 
@@ -5781,10 +5762,10 @@ describe('runAgentTurn', () => {
       { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'tool-calls' }
     ) })
     const executeTool = vi.fn()
-    const safetyGate = new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } })
+    const safetyGate = new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } })
     const history = new MemoryHistory()
     await expect(runAgentTurn({ registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 10 }, safetyGate,
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), executeTool), maxModelTurns: 1, history })).rejects.toMatchObject({ code: 'MODEL_TURN_LIMIT' })
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), executeTool), maxModelTurns: 1, history })).rejects.toMatchObject({ code: 'MODEL_TURN_LIMIT' })
     expect(executeTool).not.toHaveBeenCalled()
     const events = (await history.read('inv')).events
     expect(events.filter(({ kind, payload }) => kind === 'tool-call-not-dispatched' && (payload as { toolCallId?: string }).toolCallId === 'tc1')).toHaveLength(1)
@@ -5798,7 +5779,7 @@ describe('runAgentTurn', () => {
       { type: 'usage', inputTokens: 1, outputTokens: 1 }, { type: 'finish', reason: 'tool-calls' }
     ) })
     const history = new MemoryHistory()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const safetyGate = new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } })
     const executeTool = vi.fn()
 
@@ -5823,7 +5804,7 @@ describe('runAgentTurn', () => {
     const executeTool = vi.fn()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate } })
     const history = new MemoryHistory()
     await expect(runAgentTurn({ registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 10, signal: controller.signal }, safetyGate,
@@ -5857,7 +5838,7 @@ describe('runAgentTurn', () => {
     const executeTool = vi.fn(async () => ({ output: 'must not execute' }))
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const issuePermit = vi.spyOn(permits, 'issue')
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate } })
     const turn = runAgentTurn({
@@ -5894,7 +5875,7 @@ describe('runAgentTurn', () => {
       )
     ]
     registry.register(route, { providerId: 'fake', stream: (call) => { captured.push(call.request.messages); return rounds.shift()! } })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['lookup'])
     const result = await runAgentTurn({
@@ -5921,8 +5902,8 @@ describe('runAgentTurn', () => {
     ) })
     const result = await runAgentTurn({
       registry, routeId: route.routeId, invocationId: 'inv', request: { messages: [], maxTokens: 100 },
-      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
-      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemorySafetyPermitStore(), vi.fn()), maxModelTurns: 1
+      safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'deny', reasonCode: 'POLICY_DENY' }) } }),
+      prepareTool: vi.fn(), toolExecution: toolExecutionPort(new InMemoryExecutionPermitStore(), vi.fn()), maxModelTurns: 1
     })
 
     expect(result.text).toBe('public answer')
@@ -5949,7 +5930,7 @@ describe('runAgentTurn', () => {
       const sessionLedgerForAttemptUsage = vi.fn(() => ({ location: { sessionId: invocationId } }))
       const recoverProviderAttempt = vi.fn(async () => undefined)
       const executeTool = vi.fn(async () => ({ output: 'must not execute' }))
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const capabilities = new CapabilityRegistry()
       capabilities.define(invocationId, ['lookup'])
       const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => ({ kind: 'allow' as const, authorizationVersion: binding.authorizationVersion }) } })
@@ -5996,7 +5977,7 @@ describe('runAgentTurn', () => {
     const history = new MemoryHistory()
     const recordProviderAttemptUsage = vi.fn()
     const sessionLedgerForAttemptUsage = vi.fn()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: route.routeId, invocationId,
       request: { messages: [{ role: 'user', content: 'already cancelled' }], maxTokens: 10, signal: controller.signal },
@@ -6023,7 +6004,7 @@ describe('runAgentTurn', () => {
       registry.register(route, { providerId: 'throwing-provider', stream: dispatch })
       const history = new MemoryHistory()
       const recoverProviderAttempt = vi.fn(async () => undefined)
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const input = {
         registry, routeId: route.routeId, invocationId,
         request: { messages: [{ role: 'user' as const, content: 'hello' }], maxTokens: 20, signal: controller.signal },
@@ -6075,7 +6056,7 @@ describe('runAgentTurn', () => {
       yield { type: 'finish' as const, reason: 'stop' as const }
     } })
     const history = new MemoryHistory()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const recordProviderAttemptUsage = vi.fn()
     const sessionLedgerForAttemptUsage = vi.fn(async () => ({ usageReceipt: `attempt-${calls}` }))
     const recoverProviderAttempt = vi.fn(async ({ error, messages }) => error
@@ -6147,7 +6128,7 @@ describe('runAgentTurn', () => {
       planDigest: `plan-${toolCallId}`, factsDigest: `facts-${toolCallId}`, authorizationVersion: 'auth-v1', phase
     })
     const histories = { A: new MemoryHistory(), B: new MemoryHistory() }
-    const permits = { A: new InMemorySafetyPermitStore(), B: new InMemorySafetyPermitStore() }
+    const permits = { A: new InMemoryExecutionPermitStore(), B: new InMemoryExecutionPermitStore() }
     const executions = vi.fn(async (call: { invocationId: string }, signal: AbortSignal) => ({ output: `${call.invocationId}-tool-result` }))
     let enteredConfirmationCount = 0
     let markConfirmationsEntered!: () => void
@@ -6173,10 +6154,8 @@ describe('runAgentTurn', () => {
           ? { kind: 'ask' as const, confirmationId: `${session.turnId}-approval`, answerer: 'user' as const, reasonCode: 'shell-confirm' }
           : { kind: 'allow' as const, authorizationVersion: binding.authorizationVersion }
         }
-      })
-      const admission = new InMemoryExecutionAdmissionCoordinator()
-      const toolExecution = createPermitBoundToolExecutionPort({
-        permits: permitsForTurn, admission, allowedPhase: 'recheck',
+      })      const toolExecution = createPermitBoundToolExecutionPort({
+        permits: permitsForTurn, allowedPhase: 'recheck',
         resolveExpected: async (call) => makeBinding(session, call.toolCallId, 'recheck'),
         execute: async (call, signal) => executions(call, signal)
       })
@@ -6236,7 +6215,7 @@ describe('runAgentTurn', () => {
       } })
       const capabilities = new CapabilityRegistry()
       capabilities.define('inv', ['lookup'])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const history = new MemoryHistory()
       const planRejection = new PlanRejectedError('SHELL_DIALECT_MISMATCH', planRejectionJson)
       const afterToolResultSources: Array<{ kind: string; reasonCode?: string }> = []
@@ -6279,14 +6258,14 @@ describe('runAgentTurn', () => {
       } })
       const capabilities = new CapabilityRegistry()
       capabilities.define('inv', ['lookup'])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const history = new MemoryHistory()
       let releaseSlow!: () => void
       const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve })
       const started: string[] = []
       const executed: string[] = []
       const execution = createPermitBoundToolExecutionPort<{ invocationId: string; toolCallId: string; toolName: string; input: Record<string, unknown>; signal?: AbortSignal }, { output: unknown }>({
-        permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+        permits, allowedPhase: 'recheck',
         resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
         execute: async (call) => {
           started.push(call.toolCallId)
@@ -6324,7 +6303,7 @@ describe('runAgentTurn', () => {
       } })
       const capabilities = new CapabilityRegistry()
       capabilities.define('inv', ['lookup'])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const history = new MemoryHistory()
       const planRejection = new PlanRejectedError('SHELL_DIALECT_MISMATCH', planRejectionJson)
       await expect(runAgentTurn({

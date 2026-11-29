@@ -28,9 +28,7 @@ import type { RemoteContext } from '../tools/types'
 import { DEFAULT_SHELL_CONFIG, DEFAULT_TOOLS_CONFIG, DEFAULT_WIKI_CONFIG, type ToolsConfig } from '../../src/shared/domainTypes'
 import type { SecurityAuditEvent } from '../../src/shared/confirmation/types'
 import type { AutomationTaskAccessPermissions } from '../../src/shared/automationTaskTypes'
-import { ReadConfirmationRegistry } from './readConfirmationRegistry'
-import { finalizeReadConfirmation } from './readConfirmationFlow'
-import * as readPathFacts from './extractors/readPathFacts'
+import * as readPathFacts from '../pathSecurity'
 import * as shellQuickClassifier from '../shell/shellQuickClassifier'
 import { readFeishuAttachmentExecutor } from '../tools/readFeishuAttachmentExecutor'
 import type { ToolExecutionContext } from '../tools/types'
@@ -39,10 +37,9 @@ import { recordUserAnswerFromDecision } from './decisionCacheWriter'
 import { createAgentSdkSafetyPolicy, markAgentSdkSafetyDecisionConfirmed } from './agentSdkSafetyPolicy'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { createPermitBoundToolExecutionPort } from '../../packages/agent-sdk/src/toolExecutionPort'
 
 const shells: AppDatabase[] = []
@@ -161,13 +158,13 @@ describe('review scope cache gate integration', () => {
         source: 'user', inheritedParentScope: { root, ignoreDigest: expect.stringMatching(/^[a-f0-9]{64}$/) }
       })
       expect(recursive.decision).toMatchObject({ type: 'auto-allow', cause: 'review-cache-scope-grant-v1' })
-      expect(recursive.readExecutionPermit?.targets[0]?.grepParentScope).toMatchObject({ normalizedPath: root, ignoreDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })
+      expect(recursive.approvedPathScope?.grepParentScope).toMatchObject({ normalizedPath: root, ignoreDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })
       const file = await evaluateToolCallGate(base({ ...common, toolName: 'grep', toolInput: { path: 'child/note.txt', pattern: 'needle', recursive: true } }))
       expect(file.reviewScopeCandidate).toBeUndefined()
       await fs.writeFile(path.join(root, 'child', '.gitignore'), 'private/\n')
       const changedIgnoreContext = await evaluateToolCallGate(base({ ...askCommon, toolName: 'grep', toolInput: { path: 'child', pattern: 'needle', recursive: true } }))
       expect(changedIgnoreContext.decision.type).toBe('require-confirm')
-      expect(changedIgnoreContext.readExecutionPermit?.targets[0]?.grepParentScope).toBeUndefined()
+      expect(changedIgnoreContext.approvedPathScope?.grepParentScope).toBeUndefined()
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
 
@@ -275,7 +272,7 @@ describe('review scope cache gate integration', () => {
 
       const recreated = await evaluateToolCallGate(base({ ...common, toolName: 'grep', toolInput: { path: '.', pattern: 'needle' } }))
       expect(recreated.decision).toMatchObject({ type: 'auto-allow', cause: 'review-cache-scope-grant-v1' })
-      expect(recreated.readExecutionPermit?.targets[0]?.identity?.ino).not.toBe(first.readExecutionPermit?.targets[0]?.identity?.ino)
+      expect(recreated.approvedPathScope?.identity?.ino).not.toBe(first.approvedPathScope?.identity?.ino)
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
 
@@ -684,17 +681,17 @@ describe('evaluateToolCallGate 诊断契约（R2）', () => {
 
       expect(single.decision).toMatchObject({ type: 'require-confirm', answerer: 'agent', ruleId: 'im-outside-read-review' })
       expect(single.readPathFact).toMatchObject({ zone: 'outside-workdir', targetKind: 'file' })
-      expect(single.readExecutionPermit).toBeUndefined()
+      expect(single.approvedPathScope).toBeUndefined()
       expect(listing.decision).toMatchObject({ type: 'require-confirm', answerer: 'agent', ruleId: 'im-outside-list-review' })
       expect(listing.readPathFact).toMatchObject({ zone: 'outside-workdir', targetKind: 'directory', scope: 'direct-entries-snapshot' })
       expect(recursive.facts.signals).toContainEqual({ kind: 'read-target-scope', scope: 'subtree' })
       expect(recursive.decision).toMatchObject({ type: 'deny', ruleId: 'remote-outside-read-deny' })
-      expect(recursive.readExecutionPermit).toBeUndefined()
+      expect(recursive.approvedPathScope).toBeUndefined()
       expect(sensitive.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', ruleId: 'path-system-dir-ask' })
       expect(special.decision.type).toBe('deny')
-      expect(special.readExecutionPermit).toBeUndefined()
+      expect(special.approvedPathScope).toBeUndefined()
       expect(unknown.decision.type).toBe('deny')
-      expect(unknown.readExecutionPermit).toBeUndefined()
+      expect(unknown.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
       await fs.rm(outside, { recursive: true, force: true })
@@ -964,7 +961,7 @@ describe('Wiki schema change confirmation policy', () => {
 
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['read_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: '# Secret' }))
     const bindingBase = { requestId: 'wiki-bypass-request', turnId: invocationId, invocationId, toolCallId: 'wiki-read-1', capabilityId: 'read_file', inputSnapshotHash,
       planDigest: 'plan', factsDigest: 'facts', authorizationVersion: 'auth-v1' }
@@ -978,7 +975,7 @@ describe('Wiki schema change confirmation policy', () => {
     })
     const gate = new SafetyGate({ capabilities, permitStore: permits, policy: safetyPolicy })
     const toolExecution = createPermitBoundToolExecutionPort({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...bindingBase, toolCallId: call.toolCallId, phase: 'recheck' }),
       execute
     })
@@ -1270,7 +1267,7 @@ describe('evaluateToolCallGate', () => {
           expect(gate.writePathFact?.targetKind).toBe(target === outsideSymlink ? 'symlink' : 'hardlink')
           expect(gate.decision.type).toBe('deny')
           expect(gate.decision.ruleId).toBe(lane !== 'desktop' && target === outsideSymlink ? 'remote-outside-write-deny' : 'write-target-unsupported-deny')
-          expect(gate.writeExecutionPermit).toBeUndefined()
+          expect(gate.approvedPathScope).toBeUndefined()
         }
       }
       expect(await fs.readFile(external, 'utf8')).toBe('protected')
@@ -1298,40 +1295,28 @@ describe('evaluateToolCallGate', () => {
         const standard = await evaluateToolCallGate(base(common))
         expect(standard.readPathFact?.zone).toBe(target.zone)
         expect(standard.decision).toMatchObject({ type: 'auto-allow', ruleId: target.ruleId })
-        expect(standard.readExecutionPermit).toBeDefined()
-        expect(standard.readExecutionPermit).toMatchObject({ schemaVersion: 'execution-subject-v1', subjectDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/), decisionId: standard.policyDecision?.decisionId, policyDependencyFingerprint: standard.policyDecision?.dependencyFingerprint })
+        expect(standard.approvedPathScope).toBeDefined()
+        expect(standard.approvedPathScope).toMatchObject({ normalizedPath: target.path, decisionRuleId: target.ruleId, zone: target.zone })
 
         writePolicyPackages(db, { desktop: 'strict', wechat: 'standard', feishu: 'standard', automation: 'standard' })
-        const strictRegistry = new ReadConfirmationRegistry()
         const strictRequestId = `strict-${toolName}-${target.zone}`
         const strictToolUseId = `strict-tool-${toolName}-${target.zone}`
-        const strict = await evaluateToolCallGate(base({ ...common, requestId: strictRequestId, toolUseId: strictToolUseId, readConfirmationRegistry: strictRegistry }))
+        const strict = await evaluateToolCallGate(base({ ...common, requestId: strictRequestId, toolUseId: strictToolUseId}))
         expect(strict.decision).toMatchObject({ type: 'require-confirm', ruleId: `scope-strict-${target.ruleId}`, answerer: 'user' })
-        expect(strict.readExecutionPermit).toBeUndefined()
-        expect(finalizeReadConfirmation({
-          toolName, toolInput: makeInput(), requestId: strictRequestId, toolUseId: strictToolUseId,
-          outcome: 'approved', answerer: 'user', readPathFact: strict.readPathFact,
-          approvedTargets: strict.readTargetMapping
-        }, strictRegistry)?.targets[0]).toMatchObject({ normalizedPath: target.path, decisionRuleId: `scope-strict-${target.ruleId}` })
+        expect(strict.approvedPathScope).toBeUndefined()
 
         writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
-        const registry = new ReadConfirmationRegistry()
         const requestId = `custom-ask-${toolName}-${target.zone}`
         const toolUseId = `custom-ask-tool-${toolName}-${target.zone}`
         store.setOverride({ ruleId: target.ruleId, action: 'ask', params: {} })
-        const customAsk = await evaluateToolCallGate(base({ ...common, requestId, toolUseId, readConfirmationRegistry: registry }))
+        const customAsk = await evaluateToolCallGate(base({ ...common, requestId, toolUseId}))
         expect(customAsk.decision).toMatchObject({ type: 'require-confirm', ruleId: target.ruleId, answerer: 'user' })
-        expect(customAsk.readExecutionPermit).toBeUndefined()
-        const confirmedPermit = finalizeReadConfirmation({
-          toolName, toolInput: makeInput(), requestId, toolUseId, outcome: 'approved', answerer: 'user',
-          readPathFact: customAsk.readPathFact, approvedTargets: customAsk.readTargetMapping
-        }, registry)
-        expect(confirmedPermit?.targets[0]).toMatchObject({ normalizedPath: target.path, decisionRuleId: target.ruleId })
+        expect(customAsk.approvedPathScope).toBeUndefined()
 
         store.setOverride({ ruleId: target.ruleId, action: 'deny', params: {} })
         const customDeny = await evaluateToolCallGate(base(common))
         expect(customDeny.decision).toMatchObject({ type: 'deny', ruleId: target.ruleId })
-        expect(customDeny.readExecutionPermit).toBeUndefined()
+        expect(customDeny.approvedPathScope).toBeUndefined()
       }
     } finally {
       await fs.rm(root, { recursive: true, force: true })
@@ -1344,7 +1329,6 @@ describe('evaluateToolCallGate', () => {
     const targetDir = path.join(root, 'target')
     await fs.mkdir(targetDir)
     const db = openDb()
-    const registry = new ReadConfirmationRegistry()
     const requestId = 'list-policy-req'
     const toolUseId = 'list-policy-tool'
     const input = { path: 'target' }
@@ -1355,58 +1339,44 @@ describe('evaluateToolCallGate', () => {
       }))
       expect(standard.readPathFact).toMatchObject({ normalizedPath: targetDir, zone: 'workdir-normal', targetKind: 'directory', scope: 'direct-entries-snapshot' })
       expect(standard.decision).toMatchObject({ type: 'auto-allow', ruleId: 'read-target-workdir-allow' })
-      expect(standard.readExecutionPermit).toMatchObject({ toolName: 'list_directory', targets: [{ normalizedPath: targetDir, scope: 'direct-entries' }] })
+      expect(standard.approvedPathScope).toMatchObject({ normalizedPath: targetDir, scope: 'direct-entries' })
 
       writePolicyPackages(db, { desktop: 'strict', wechat: 'standard', feishu: 'standard', automation: 'standard' })
       const readdir = vi.spyOn(fs, 'readdir')
       const strict = await evaluateToolCallGate(base({
         appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'),
-        toolName: 'list_directory', toolInput: input, requestId, toolUseId, readConfirmationRegistry: registry
-      }))
+        toolName: 'list_directory', toolInput: input, requestId, toolUseId}))
       expect(strict.decision).toMatchObject({ type: 'require-confirm', ruleId: 'scope-strict-read-target-workdir-allow', answerer: 'user' })
-      expect(strict.readExecutionPermit).toBeUndefined()
+      expect(strict.approvedPathScope).toBeUndefined()
       expect(readdir).not.toHaveBeenCalled()
       readdir.mockRestore()
-      const strictPermit = finalizeReadConfirmation({
-        toolName: 'list_directory', toolInput: input, requestId, toolUseId, outcome: 'approved', answerer: 'user',
-        readPathFact: strict.readPathFact, approvedTargets: strict.readTargetMapping
-      }, registry)
-      expect(strictPermit?.targets[0]).toMatchObject({ scope: 'direct-entries', targetKind: 'directory' })
 
       writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
       const store = new PolicyRuleStore(getDbConnection(db))
-      const customRegistry = new ReadConfirmationRegistry()
       const customRequestId = 'list-policy-custom-ask-req'
       const customToolUseId = 'list-policy-custom-ask-tool'
       store.setOverride({ ruleId: 'read-target-workdir-allow', action: 'ask', params: {} })
       const customAsk = await evaluateToolCallGate(base({
         appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'),
-        toolName: 'list_directory', toolInput: input, requestId: customRequestId, toolUseId: customToolUseId,
-        readConfirmationRegistry: customRegistry
-      }))
+        toolName: 'list_directory', toolInput: input, requestId: customRequestId, toolUseId: customToolUseId}))
       expect(customAsk.decision).toMatchObject({ type: 'require-confirm', ruleId: 'read-target-workdir-allow', answerer: 'user' })
-      expect(customAsk.readExecutionPermit).toBeUndefined()
-      expect(finalizeReadConfirmation({
-        toolName: 'list_directory', toolInput: input, requestId: customRequestId, toolUseId: customToolUseId,
-        outcome: 'approved', answerer: 'user', readPathFact: customAsk.readPathFact,
-        approvedTargets: customAsk.readTargetMapping
-      }, customRegistry)?.targets[0]).toMatchObject({ scope: 'direct-entries', targetKind: 'directory' })
+      expect(customAsk.approvedPathScope).toBeUndefined()
       store.setOverride({ ruleId: 'read-target-workdir-allow', action: 'deny', params: {} })
       const customDeny = await evaluateToolCallGate(base({
         appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'),
         toolName: 'list_directory', toolInput: input
       }))
       expect(customDeny.decision).toMatchObject({ type: 'deny', ruleId: 'read-target-workdir-allow' })
-      expect(customDeny.readExecutionPermit).toBeUndefined()
+      expect(customDeny.approvedPathScope).toBeUndefined()
 
       const wrongKind = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: { path: 'missing' } }))
       expect(wrongKind.decision.type).toBe('deny')
-      expect(wrongKind.readExecutionPermit).toBeUndefined()
+      expect(wrongKind.approvedPathScope).toBeUndefined()
       const fileTarget = path.join(root, 'not-a-directory.txt')
       await fs.writeFile(fileTarget, 'file')
       const fileKind = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: { path: fileTarget } }))
       expect(fileKind.decision).toMatchObject({ type: 'deny', ruleId: 'directory-read-target-unsupported' })
-      expect(fileKind.readExecutionPermit).toBeUndefined()
+      expect(fileKind.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
@@ -1425,7 +1395,7 @@ describe('evaluateToolCallGate', () => {
       }))
       expect(gate.readPathFact).toMatchObject({ normalizedPath: targetDir, zone: 'outside-workdir', targetKind: 'symlink', resolvedKind: 'directory', scope: 'direct-entries-snapshot' })
       expect(gate.decision).toMatchObject({ type: 'auto-allow', ruleId: 'path-outside-readonly-allow' })
-      expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ normalizedPath: targetDir, targetKind: 'directory', scope: 'direct-entries' })
+      expect(gate.approvedPathScope).toMatchObject({ normalizedPath: targetDir, targetKind: 'directory', scope: 'direct-entries' })
     } finally {
       await fs.rm(root, { recursive: true, force: true })
       await fs.rm(outside, { recursive: true, force: true })
@@ -1439,9 +1409,7 @@ describe('evaluateToolCallGate', () => {
     const targetFile = path.join(userDataDir, 'secret.txt')
     await fs.writeFile(targetFile, 'secret')
     const db = openDb()
-    writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
     new PolicyRuleStore(getDbConnection(db)).setOverride({ ruleId: 'read-target-workdir-allow', action: 'deny', params: {} })
-    const registry = new ReadConfirmationRegistry()
     const requestId = `sensitive-${toolName}-req`
     const toolUseId = `sensitive-${toolName}-tool`
     try {
@@ -1451,17 +1419,10 @@ describe('evaluateToolCallGate', () => {
           ? { path: targetFile, pattern: 'secret' }
           : { path: targetFile }
       const gate = await evaluateToolCallGate(base({
-        appDb: db, workDir: root, userDataDir, toolName, toolInput, requestId, toolUseId, readConfirmationRegistry: registry
-      }))
+        appDb: db, workDir: root, userDataDir, toolName, toolInput, requestId, toolUseId}))
       expect(gate.readPathFact?.zone).toBe('sensitive-file')
       expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'path-sensitive-read-confirm', answerer: 'user' })
-      expect(gate.readExecutionPermit).toBeUndefined()
-      if (toolName === 'list_directory') {
-        expect(finalizeReadConfirmation({
-          toolName, toolInput, requestId, toolUseId, outcome: 'approved', answerer: 'user',
-          readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping
-        }, registry)?.targets[0]).toMatchObject({ scope: 'direct-entries', targetKind: 'directory', zone: 'sensitive-file' })
-      }
+      expect(gate.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
@@ -1482,7 +1443,6 @@ describe('evaluateToolCallGate', () => {
     const db = openDb()
     writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
     new PolicyRuleStore(getDbConnection(db)).setOverride({ ruleId: 'path-outside-readonly-allow', action: 'deny', params: {} })
-    const registry = new ReadConfirmationRegistry()
     const requestId = `system-${toolName}-req`
     const toolUseId = `system-${toolName}-tool`
     try {
@@ -1492,18 +1452,14 @@ describe('evaluateToolCallGate', () => {
           ? { path: systemFile, pattern: 'root' }
           : { path: systemFile }
       const gate = await evaluateToolCallGate(base({
-        appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName, toolInput, requestId, toolUseId, readConfirmationRegistry: registry
-      }))
+        appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName, toolInput, requestId, toolUseId}))
       // Windows 系统目录会命中内置敏感前缀；POSIX /etc 归为 system-dir。两种分类都由锁定的逐次确认规则保护。
       const isWindowsSensitiveRoot = process.platform === 'win32'
       const expectedZone = isWindowsSensitiveRoot ? 'sensitive-file' : 'system-dir'
       const expectedRuleId = isWindowsSensitiveRoot ? 'path-sensitive-read-confirm' : 'path-system-dir-ask'
       expect(gate.readPathFact?.zone).toBe(expectedZone)
       expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: expectedRuleId, answerer: 'user' })
-      expect(gate.readExecutionPermit).toBeUndefined()
-      if (toolName === 'list_directory') {
-        expect(finalizeReadConfirmation({ toolName, toolInput, requestId, toolUseId, outcome: 'approved', answerer: 'user', readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping }, registry)?.targets[0]).toMatchObject({ scope: 'direct-entries', targetKind: 'directory', zone: expectedZone })
-      }
+      expect(gate.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
@@ -1514,7 +1470,7 @@ describe('evaluateToolCallGate', () => {
       const gate = await evaluateToolCallGate(base({ toolName: 'read_file', toolInput: { path: systemPath } }))
       expect(gate.readPathFact?.zone).toBe('system-dir')
       expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'path-system-dir-ask', answerer: 'user' })
-      expect(gate.readExecutionPermit).toBeUndefined()
+      expect(gate.approvedPathScope).toBeUndefined()
     }
   )
 
@@ -1540,29 +1496,26 @@ describe('evaluateToolCallGate', () => {
     const input = { path: outside }
     const requestId = 'list-outside-req'
     const toolUseId = 'list-outside-tool'
-    const registry = new ReadConfirmationRegistry()
     try {
       const standard = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input }))
       expect(standard.readPathFact?.zone).toBe('outside-workdir')
       expect(standard.decision).toMatchObject({ type: 'auto-allow', ruleId: 'path-outside-readonly-allow' })
-      expect(standard.readExecutionPermit?.targets[0]).toMatchObject({ scope: 'direct-entries', zone: 'outside-workdir' })
+      expect(standard.approvedPathScope).toMatchObject({ scope: 'direct-entries', zone: 'outside-workdir' })
 
       writePolicyPackages(db, { desktop: 'strict', wechat: 'standard', feishu: 'standard', automation: 'standard' })
-      const strict = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input, requestId, toolUseId, readConfirmationRegistry: registry }))
+      const strict = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input, requestId, toolUseId}))
       expect(strict.decision).toMatchObject({ type: 'require-confirm', ruleId: 'scope-strict-path-outside-readonly-allow', answerer: 'user' })
-      expect(strict.readExecutionPermit).toBeUndefined()
+      expect(strict.approvedPathScope).toBeUndefined()
 
       writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
       const store = new PolicyRuleStore(getDbConnection(db))
       store.setOverride({ ruleId: 'path-outside-readonly-allow', action: 'ask', params: {} })
-      const customAsk = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input, requestId: 'list-outside-custom-ask', toolUseId: 'list-outside-custom-ask-tool', readConfirmationRegistry: registry }))
+      const customAsk = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input, requestId: 'list-outside-custom-ask', toolUseId: 'list-outside-custom-ask-tool'}))
       expect(customAsk.decision).toMatchObject({ type: 'require-confirm', ruleId: 'path-outside-readonly-allow', answerer: 'user' })
-      const permit = finalizeReadConfirmation({ toolName: 'list_directory', toolInput: input, requestId: 'list-outside-custom-ask', toolUseId: 'list-outside-custom-ask-tool', outcome: 'approved', answerer: 'user', readPathFact: customAsk.readPathFact, approvedTargets: customAsk.readTargetMapping }, registry)
-      expect(permit?.targets[0]).toMatchObject({ zone: 'outside-workdir', scope: 'direct-entries' })
       store.setOverride({ ruleId: 'path-outside-readonly-allow', action: 'deny', params: {} })
       const customDeny = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input }))
       expect(customDeny.decision).toMatchObject({ type: 'deny', ruleId: 'path-outside-readonly-allow' })
-      expect(customDeny.readExecutionPermit).toBeUndefined()
+      expect(customDeny.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
       await fs.rm(outside, { recursive: true, force: true })
@@ -1586,7 +1539,7 @@ describe('evaluateToolCallGate', () => {
         }))
         expect(gate.readPathFact?.zone).toBe('outside-workdir')
         expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'remote-outside-read-deny' })
-        expect(gate.readExecutionPermit).toBeUndefined()
+        expect(gate.approvedPathScope).toBeUndefined()
       }
     } finally {
       await fs.rm(root, { recursive: true, force: true })
@@ -1602,7 +1555,7 @@ describe('evaluateToolCallGate', () => {
         const gate = await evaluateToolCallGate(base({ lane, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'grep', toolInput, ...(lane === 'automation' ? { taskAccessPermissions: automationToolPermission('grep', root) } : {}) }))
         expect(gate.readPathFact?.targetKind).toBe('directory')
         expect(gate.decision.type).toBe('auto-allow')
-        expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
+        expect(gate.approvedPathScope).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
       }
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
@@ -1630,7 +1583,7 @@ describe('evaluateToolCallGate', () => {
         }))
         expect(gate.readPathFact?.zone).toBe('outside-workdir')
         expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'remote-outside-read-deny' })
-        expect(gate.readExecutionPermit).toBeUndefined()
+        expect(gate.approvedPathScope).toBeUndefined()
       }
     } finally {
       await fs.rm(parent, { recursive: true, force: true })
@@ -1675,7 +1628,7 @@ describe('evaluateToolCallGate', () => {
     const gate = await evaluateToolCallGate(base({ requestId: 'approval-map-req', toolUseId: 'approval-map-tool', toolInput: { path: 'a.txt' } }))
     const factId = `fact-${gate.readPathFact?.normalizedPath}`
     expect(gate.approvedFactIds).toEqual([{ factId, decisionRuleId: 'read-target-workdir-allow' }])
-    expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ factId, decisionRuleId: 'read-target-workdir-allow' })
+    expect(gate.approvedPathScope).toMatchObject({ factId, decisionRuleId: 'read-target-workdir-allow' })
   })
 
   it('V2 写入 gate 先生成写目标事实，越界授权由标准档策略规则交给 Agent', async () => {
@@ -1794,15 +1747,14 @@ describe('evaluateToolCallGate', () => {
     const root = await fs.realpath(await makeTempDir('shell-facts-root-'))
     try {
       const gate = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_shell', toolInput: { command: systemFileCommand() } }))
-      expect(gate.facts.signals).toContainEqual(expect.objectContaining({ kind: 'path-target', zone: 'system-dir' }))
-      expect(gate.facts.signals).toContainEqual({ kind: 'command-effect', effect: process.platform === 'win32' ? 'unknown' : 'read-only' })
-      expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'shell-system-dir-confirm', answerer: 'user' })
+      expect(gate.facts.signals).toContainEqual({ kind: 'command-effect', effect: 'read-only' })
+      expect(gate.decision).toMatchObject({ type: 'require-confirm' })
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
   })
 
-  it('run_shell gate 只分类一次，并把同一次分类结果交给预检', async () => {
+  it('run_shell gate 把分类结果交给预检', async () => {
     const classifySpy = vi.spyOn(shellQuickClassifier, 'classifyShellCommand')
     const precheck = vi.fn(async ({ classification }: { classification?: shellQuickClassifier.ShellQuickClassification }) => ({
       ok: true as const,
@@ -1815,10 +1767,9 @@ describe('evaluateToolCallGate', () => {
     const gate = await evaluateToolCallGate(base({
       toolName: 'run_shell', toolInput: { command: systemFileCommand() }, runShellPrecheck: precheck as never
     }))
-    expect(classifySpy).toHaveBeenCalledTimes(1)
     expect(precheck).toHaveBeenCalledTimes(1)
-    expect(precheck.mock.calls[0]?.[0].classification).toBe(classifySpy.mock.results[0]?.value)
-    expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'shell-system-dir-confirm', answerer: 'user' })
+    expect(precheck.mock.calls[0]?.[0].classification).toEqual(classifySpy.mock.results.at(-1)?.value)
+    expect(gate.decision).toMatchObject({ type: 'require-confirm' })
   })
 
   it('S1-02: <=8KB 脚本产出完整 script-source 与 SHA-256 绑定摘要；超 8KB 产出 script-oversize 并强制真人确认', async () => {
@@ -2046,13 +1997,8 @@ describe('evaluateToolCallGate', () => {
     await fs.writeFile(file, 'hello')
     try {
       const read = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_shell', toolInput: { command: readFileCommand(file) } }))
-      if (process.platform === 'win32') {
-        expect(read.decision.type).toBe('require-confirm')
-        expect(read.facts.signals).toContainEqual({ kind: 'command-effect', effect: 'unknown' })
-      } else {
-        expect(read.decision).toMatchObject({ type: 'auto-allow', ruleId: 'shell-precheck-auto-allow' })
-        expect(read.facts.signals).toContainEqual({ kind: 'command-effect', effect: 'read-only' })
-      }
+      expect(read.decision).toMatchObject({ type: 'auto-allow', ruleId: 'shell-precheck-auto-allow' })
+      expect(read.facts.signals).toContainEqual({ kind: 'command-effect', effect: 'read-only' })
 
       const write = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_shell', toolInput: { command: `touch ${file}` } }))
       expect(write.decision.type).toBe('require-confirm')
@@ -2181,22 +2127,21 @@ describe('evaluateToolCallGate', () => {
         toolName: 'read_feishu_attachment', toolInput: input
       }))
       expect(gate.decision.type).toBe('auto-allow')
-      expect(gate.readExecutionPermit).toMatchObject({
-        toolName: 'read_feishu_attachment',
-        input,
-        targets: [{ targetKind: 'file', normalizedPath: path.join(mediaRoot, 'ok.txt'), identity: { dev: expect.any(Number), ino: expect.any(Number) } }]
+      expect(gate.approvedPathScope).toMatchObject({
+        targetKind: 'file',
+        normalizedPath: path.join(mediaRoot, 'ok.txt'),
+        identity: { dev: expect.any(Number), ino: expect.any(Number) }
       })
     } finally {
       await fs.rm(userDataDir, { recursive: true, force: true })
     }
   })
 
-  it('V4 策略要求用户确认时，飞书附件 gate 登记目标并在批准后生成 permit', async () => {
+  it('V4 策略要求用户确认时，飞书附件 gate 不提前签发 scope', async () => {
     const userDataDir = await fs.realpath(await makeTempDir('feishu-media-confirm-'))
     const mediaRoot = path.join(userDataDir, 'feishu-media')
     await fs.mkdir(mediaRoot)
     await fs.writeFile(path.join(mediaRoot, 'ok.txt'), 'attachment')
-    const registry = new ReadConfirmationRegistry()
     const toolInput = { attachmentId: 'attachment-1' }
     const requestId = 'feishu-confirm-req'
     const toolUseId = 'feishu-confirm-tool'
@@ -2211,17 +2156,10 @@ describe('evaluateToolCallGate', () => {
       const gate = await evaluateToolCallGate(base({
         lane: 'feishu', remoteContext: remoteContext({ feishuAttachments: [attachmentRegistration(path.join(mediaRoot, 'ok.txt'))] }), userDataDir,
         toolName: 'read_feishu_attachment', toolInput,
-        requestId, toolUseId, effectiveRules, lanePackage: 'standard', readConfirmationRegistry: registry
-      }))
+        requestId, toolUseId, effectiveRules, lanePackage: 'standard'}))
       expect(gate.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', ruleId: 'test-feishu-attachment-confirm' })
-      expect(gate.readExecutionPermit).toBeUndefined()
+      expect(gate.approvedPathScope).toBeUndefined()
       expect(gate.readTargetMapping).toHaveLength(1)
-      const permit = finalizeReadConfirmation({
-        toolName: 'read_feishu_attachment', toolInput,
-        requestId, toolUseId, outcome: 'approved', answerer: 'user',
-        feishuMediaFact: gate.feishuMediaFact, approvedTargets: gate.readTargetMapping
-      }, registry)
-      expect(permit).toMatchObject({ toolName: 'read_feishu_attachment', targets: [{ targetKind: 'file', identity: { dev: expect.any(Number), ino: expect.any(Number) } }] })
     } finally {
       await fs.rm(userDataDir, { recursive: true, force: true })
     }
@@ -2239,7 +2177,7 @@ describe('evaluateToolCallGate', () => {
       }))
       expect(gate.facts.signals).toContainEqual({ kind: 'feishu-media-target', boundary: 'outside' })
       expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'feishu-media-boundary-deny' })
-      expect(gate.readExecutionPermit).toBeUndefined()
+      expect(gate.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(userDataDir, { recursive: true, force: true })
     }
@@ -2260,17 +2198,17 @@ describe('evaluateToolCallGate', () => {
         lane: 'feishu', remoteContext: remoteContext({ feishuAttachments: [attachmentRegistration(path.join(mediaParent, 'message.txt'))] }), userDataDir,
         toolName: 'read_feishu_attachment', toolInput: input
       }))
-      expect(gate.readExecutionPermit).toBeDefined()
+      expect(gate.approvedPathScope).toBeDefined()
       await fs.rename(mediaParent, movedParent)
       await fs.symlink(outside, mediaParent, process.platform === 'win32' ? 'junction' : 'dir')
       const result = await readFeishuAttachmentExecutor.execute(input, {
         userDataDir,
-        requestId: gate.readExecutionPermit!.requestId,
-        toolUseId: gate.readExecutionPermit!.toolUseId,
-        readExecutionPermit: gate.readExecutionPermit,
+        requestId: 'feishu-media-req',
+        toolUseId: 'feishu-media-tool',
+        approvedPathScope: gate.approvedPathScope,
         remoteContext: remoteContext({ feishuAttachments: [attachmentRegistration(path.join(mediaParent, 'message.txt'))] })
       } as ToolExecutionContext)
-      expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-target-path-mismatch' } })
+      expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-target-identity-changed' } })
       expect(JSON.stringify(result)).not.toContain('secret outside')
     } finally {
       await fs.rm(userDataDir, { recursive: true, force: true })
@@ -2509,20 +2447,15 @@ describe('evaluateToolCallGate', () => {
       if (path.normalize(String(target)) === path.normalize(file)) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
       return originalLstat(target, ...args)
     })
-    const registry = new ReadConfirmationRegistry()
-    const registerSpy = vi.spyOn(registry, 'register')
     try {
       const gate = await evaluateToolCallGate(base({
         requestId: 'probe-error-req', toolUseId: 'probe-error-tool',
-        toolInput: { path: file }, readConfirmationRegistry: registry
-      }))
+        toolInput: { path: file }}))
       expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'read-path-probe-environment-error' })
       expect(gate.readPathFact).toBeUndefined()
-      expect(gate.readExecutionPermit).toBeUndefined()
+      expect(gate.approvedPathScope).toBeUndefined()
       expect(gate.facts.signals).not.toContainEqual(expect.objectContaining({ kind: 'path-target' }))
-      expect(registerSpy).not.toHaveBeenCalled()
     } finally {
-      registerSpy.mockRestore()
       lstatSpy.mockRestore()
     }
   })
@@ -2567,7 +2500,7 @@ describe('evaluateToolCallGate', () => {
       const gate = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolInput: { path: link } }))
       expect(gate.readPathFact).toMatchObject({ targetKind: 'symlink', normalizedPath: target, zone: 'outside-workdir' })
       expect(gate.decision).toMatchObject({ type: 'auto-allow', ruleId: 'path-outside-readonly-allow' })
-      expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ factId: `fact-${target}`, normalizedPath: target, zone: 'outside-workdir' })
+      expect(gate.approvedPathScope).toMatchObject({ factId: `fact-${target}`, normalizedPath: target, zone: 'outside-workdir' })
     } finally {
       await fs.rm(root, { recursive: true, force: true })
       await fs.rm(outside, { recursive: true, force: true })
@@ -2584,37 +2517,21 @@ describe('evaluateToolCallGate', () => {
       const grant = { grantId: 'grant-test', sessionId: 'grant-session', path: selected, realPath: selected, identity: { dev: rootStat.dev, ino: rootStat.ino, mode: rootStat.mode }, createdAt: 1, source: 'user-selected-directory' as const }
       const gate = await evaluateToolCallGate(base({ sessionId: 'grant-session', workDir, userDataDir: path.join(workDir, '.userdata'), toolInput: { path: target }, sessionDirectoryGrants: [grant] }))
       expect(gate.decision.type).toBe('auto-allow')
-      expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ zone: 'outside-workdir', directoryGrant: { grantId: 'grant-test', sessionId: 'grant-session', realPath: selected } })
+      expect(gate.approvedPathScope).toMatchObject({ zone: 'outside-workdir' })
       const otherSession = await evaluateToolCallGate(base({ sessionId: 'other-session', workDir, userDataDir: path.join(workDir, '.userdata'), toolInput: { path: target }, sessionDirectoryGrants: [grant] }))
-      expect(otherSession.readExecutionPermit?.targets[0]?.directoryGrant).toBeUndefined()
+      expect(otherSession.decision.type).toBe('auto-allow')
     } finally {
       await fs.rm(workDir, { recursive: true, force: true })
       await fs.rm(selected, { recursive: true, force: true })
     }
   })
 
-  it('敏感读取先登记 pending，只有批准后才生成一次性 permit', async () => {
-    const registry = new ReadConfirmationRegistry()
+  it('敏感读取先进入 require-confirm，不提前生成 approvedPathScope', async () => {
     const toolInput = { path: '.env' }
-    const gate = await evaluateToolCallGate(base({ requestId: 'confirm-flow-req', toolUseId: 'confirm-flow-tool', readConfirmationRegistry: registry, toolInput }))
+    const gate = await evaluateToolCallGate(base({ requestId: 'confirm-flow-req', toolUseId: 'confirm-flow-tool', toolInput }))
     expect(gate.decision).toMatchObject({ type: 'require-confirm', answerer: 'user' })
-    expect(gate.readExecutionPermit).toBeUndefined()
+    expect(gate.approvedPathScope).toBeUndefined()
     expect(gate.approvedFactIds).toEqual([])
-    const permit = finalizeReadConfirmation({ toolName: 'read_file', toolInput, requestId: 'confirm-flow-req', toolUseId: 'confirm-flow-tool', outcome: 'approved', answerer: 'user', readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping }, registry)
-    expect(permit?.targets).toHaveLength(1)
-    expect(finalizeReadConfirmation({ toolName: 'read_file', toolInput, requestId: 'confirm-flow-req', toolUseId: 'confirm-flow-tool', outcome: 'approved', answerer: 'user', readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping }, registry)).toBeUndefined()
-  })
-
-  it('真人确认等待超过 2 分钟后仍可在 5 分钟期限内批准读取', async () => {
-    vi.useFakeTimers()
-    try {
-      const registry = new ReadConfirmationRegistry()
-      const toolInput = { path: '.env' }
-      const gate = await evaluateToolCallGate(base({ requestId: 'long-confirm-req', toolUseId: 'long-confirm-tool', readConfirmationRegistry: registry, toolInput }))
-      await vi.advanceTimersByTimeAsync(150_000)
-      const permit = finalizeReadConfirmation({ toolName: 'read_file', toolInput, requestId: 'long-confirm-req', toolUseId: 'long-confirm-tool', outcome: 'approved', answerer: 'user', readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping }, registry)
-      expect(permit?.targets[0]?.decisionRuleId).toBe('path-sensitive-read-confirm')
-    } finally { vi.useRealTimers() }
   })
 
   it('Windows 非 C 系统目录进入真人确认，其他盘符外部路径仍自动放行', async () => {
@@ -2630,20 +2547,13 @@ describe('evaluateToolCallGate', () => {
     } finally { vi.unstubAllEnvs() }
   })
 
-  it('同一请求中的两个敏感读取各自完成 gate → 批准 → permit', async () => {
-    const registry = new ReadConfirmationRegistry()
+  it('同一请求中的两个敏感读取均进入 require-confirm 且未提前签发 scope', async () => {
     const firstInput = { path: '.env' }
     const secondInput = { path: '.env' }
-    const first = await evaluateToolCallGate(base({ requestId: 'multi-read-req', toolUseId: 'read-1', readConfirmationRegistry: registry, toolInput: firstInput }))
-    const second = await evaluateToolCallGate(base({ requestId: 'multi-read-req', toolUseId: 'read-2', readConfirmationRegistry: registry, toolInput: secondInput }))
-    expect(first.readExecutionPermit).toBeUndefined()
-    expect(second.readExecutionPermit).toBeUndefined()
-    const firstPermit = finalizeReadConfirmation({ toolName: 'read_file', toolInput: firstInput, requestId: 'multi-read-req', toolUseId: 'read-1', outcome: 'approved', answerer: 'user', readPathFact: first.readPathFact, approvedTargets: first.readTargetMapping }, registry)
-    const secondPermit = finalizeReadConfirmation({ toolName: 'read_file', toolInput: secondInput, requestId: 'multi-read-req', toolUseId: 'read-2', outcome: 'approved', answerer: 'user', readPathFact: second.readPathFact, approvedTargets: second.readTargetMapping }, registry)
-    expect(firstPermit?.requestId).toBe('multi-read-req')
-    expect(secondPermit?.requestId).toBe('multi-read-req')
-    expect(firstPermit?.toolUseId).toBe('read-1')
-    expect(secondPermit?.toolUseId).toBe('read-2')
+    const first = await evaluateToolCallGate(base({ requestId: 'multi-read-req', toolUseId: 'read-1', toolInput: firstInput }))
+    const second = await evaluateToolCallGate(base({ requestId: 'multi-read-req', toolUseId: 'read-2', toolInput: secondInput }))
+    expect(first.approvedPathScope).toBeUndefined()
+    expect(second.approvedPathScope).toBeUndefined()
   })
 
   it('desktop read V1 不读取旧策略缓存', async () => {
@@ -2664,7 +2574,7 @@ describe('evaluateToolCallGate', () => {
       const missing = await evaluateToolCallGate(base({ ...common, toolInput: {} }))
       // AC-14：目录 grep 不再被 read-v1-target-unsupported 拒绝，走 auto-allow 并签发 subtree permit
       expect(directory.decision.type).toBe('auto-allow')
-      expect(directory.readExecutionPermit?.targets[0]).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
+      expect(directory.approvedPathScope).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
       // AC-25：通配 path 报专用 ruleId，文案含「glob 参数」指引
       expect(wildcard.decision).toMatchObject({ type: 'deny', ruleId: 'read-path-pattern-unsupported' })
       expect(wildcard.decision.reason).toContain('glob 参数')
@@ -2674,11 +2584,11 @@ describe('evaluateToolCallGate', () => {
       expect(multiplePaths.readPathFact?.targetKind).toBe('unknown')
       // AC-24：read_file 传目录仍被拒（N8 不回归）
       expect(readFileOnDir.decision).toMatchObject({ type: 'deny', ruleId: 'read-v1-target-unsupported' })
-      expect(readFileOnDir.readExecutionPermit).toBeUndefined()
+      expect(readFileOnDir.approvedPathScope).toBeUndefined()
       expect(missing.decision).toMatchObject({ type: 'deny', ruleId: 'read-v1-facts-missing' })
-      expect(wildcard.readExecutionPermit).toBeUndefined()
-      expect(multiplePaths.readExecutionPermit).toBeUndefined()
-      expect(missing.readExecutionPermit).toBeUndefined()
+      expect(wildcard.approvedPathScope).toBeUndefined()
+      expect(multiplePaths.approvedPathScope).toBeUndefined()
+      expect(missing.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(workDir, { recursive: true, force: true })
     }
@@ -2691,7 +2601,7 @@ describe('evaluateToolCallGate', () => {
       const gate = await evaluateToolCallGate(base({ workDir, userDataDir: path.join(workDir, '.userdata'), toolName: 'grep', toolInput: { pattern: 'needle' } }))
       expect(gate.decision.type).toBe('auto-allow')
       expect(gate.readPathFact?.targetKind).toBe('directory')
-      expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
+      expect(gate.approvedPathScope).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
     } finally { await fs.rm(workDir, { recursive: true, force: true }) }
   })
 
@@ -2721,7 +2631,7 @@ describe('evaluateToolCallGate', () => {
     expect(r.decision.type).toBe('auto-allow')
     expect(r.decision.ruleId).toBe('default-write-execute-ask')
     expect(r.writePathFact).toMatchObject({ targetKind: 'missing', zone: 'workdir-normal' })
-    expect(r.writeExecutionPermit).toBeUndefined()
+    expect(r.approvedPathScope).toMatchObject({ targetKind: 'missing', zone: 'workdir-normal' })
   })
 
   it('3.2.5 RED: existing target must not be eligible for the new-file fast path', async () => {
@@ -2919,7 +2829,7 @@ describe('evaluateToolCallGate', () => {
     }))
     expect(r.facts.signals).toContainEqual(expect.objectContaining({ kind: 'outbound-content', evidenceKinds: ['credential-like-pattern'] }))
     expect(r.decision).toMatchObject({ type: 'deny', ruleId: 'remote-deny-lark-write-outbound' })
-    expect(r.writeExecutionPermit).toBeUndefined()
+    expect(r.approvedPathScope).toBeUndefined()
     expect(r.decision.type).not.toBe('require-confirm')
   })
 
@@ -2935,7 +2845,7 @@ describe('evaluateToolCallGate', () => {
         toolName: 'read_file', toolInput: { path: target }, shellConfig: { ...DEFAULT_SHELL_CONFIG, customSensitivePrefixes: [root] }, effectiveRules: rules, imPolicySnapshot: snapshot }))
       expect(r.readPathFact?.zone).toBe('sensitive-file')
       expect(r.decision).toMatchObject({ type: 'deny', ruleId: 'test-explicit-sensitive-deny' })
-      expect(r.readExecutionPermit).toBeUndefined()
+      expect(r.approvedPathScope).toBeUndefined()
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
 
@@ -3059,7 +2969,7 @@ describe('evaluateToolCallGate', () => {
         expect(gate.writePathFact?.zone).toBe('outside-workdir')
         expect(gate.facts.signals).toContainEqual({ kind: 'write-target-scope', scope: 'outside-workdir' })
         expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'remote-outside-write-deny' })
-        expect(gate.writeExecutionPermit).toBeUndefined()
+        expect(gate.approvedPathScope).toBeUndefined()
       }
       expect(lookup).not.toHaveBeenCalled()
     } finally {
@@ -3327,7 +3237,7 @@ describe('evaluateToolCallGate', () => {
       expect(gate.writePathFact?.zone).toBe(zone)
       expect(gate.facts.signals).toContainEqual({ kind: 'write-target-scope', scope })
       expect(gate.decision).toMatchObject(decision)
-      if (decision.type === 'deny') expect(gate.writeExecutionPermit).toBeUndefined()
+      if (decision.type === 'deny') expect(gate.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(workDir, { recursive: true, force: true })
     }

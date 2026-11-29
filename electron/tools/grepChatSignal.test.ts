@@ -21,7 +21,6 @@ vi.mock('./ripgrepBinary', async (importActual) => {
 })
 
 import { FileStateCache } from '../fileStateCache'
-import { buildReadExecutionPermit } from '../confirmation/readExecutionPermit'
 import type { ToolExecutionContext } from './types'
 import { grepExecutor } from './builtinExecutors'
 
@@ -83,20 +82,14 @@ describe('Phase 2a:grep 直接感知聊天中止', () => {
     file = path.join(root, 'a.txt')
     input = { pattern: 'Needle', path: file }
     const stat = await fs.stat(file)
-    ctx.readExecutionPermit = buildReadExecutionPermit({
-      requestId: ctx.requestId!,
-      toolUseId: ctx.toolUseId!,
-      toolName: 'grep',
-      input,
-      facts: [{
-        factId: 'grep-fact',
-        decisionRuleId: 'read-group-workdir-allow',
-        normalizedPath: file,
-        zone: 'workdir-normal',
-        targetKind: 'file',
-        identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs }
-      }]
-    })
+    ctx.approvedPathScope = {
+      factId: 'grep-fact',
+      decisionRuleId: 'read-group-workdir-allow',
+      normalizedPath: file,
+      zone: 'workdir-normal',
+      targetKind: 'file',
+      identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs }
+    }
   })
 
   afterEach(async () => {

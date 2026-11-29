@@ -3,9 +3,8 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { MemoryHistory, InvocationHistoryWriter } from '../../packages/agent-sdk/src/history'
 import { ResourceLockRegistry } from '../../packages/agent-sdk/src/resourceLock'
@@ -13,13 +12,9 @@ import { rebuildClaudeMessagesFromHistory, toCanonicalModelMessages } from '../r
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { defineDirectTool, definePlannedTool, TypedToolRegistry } from './plannedToolRegistry'
 import { createRegisteredAgentTurnTools, DeferredToolPreDispatchError } from './registeredAgentTurnTools'
-import { createReadRegisteredTools } from './readRegisteredTools'
-import { buildReadExecutionPermit } from '../confirmation/readExecutionPermit'
-import { createWriteFileRegisteredTools } from './writeFileRegisteredTools'
 import { createRunScriptRegisteredTool } from './runScriptRegisteredTool'
 import { runShellRegisteredTool } from './runShellRegisteredTool'
 import { createAgentSdkSafetyPolicy, createAgentSdkStructuralPermitHandoff } from '../confirmation/agentSdkSafetyPolicy'
-import { ReadConfirmationRegistry } from '../confirmation/readConfirmationRegistry'
 import { evaluateToolCallGate } from '../confirmation/toolCallGate'
 import { DEFAULT_POLICY_RULES } from '../../src/shared/policy/defaultRules'
 import type { AgentToolRevocationPort } from '../../packages/agent-sdk/src/invocation'
@@ -30,9 +25,8 @@ import { DEFAULT_TOOLS_CONFIG } from '../../src/shared/domainTypes'
 import { FileStateCache } from '../fileStateCache'
 import { editFileExecutor, runScriptExecutor, writeFileExecutor } from './builtinExecutors'
 import { readFeishuAttachmentExecutor } from './readFeishuAttachmentExecutor'
-import { probeWritePathFact } from '../confirmation/extractors/writePathFacts'
-import { buildWriteExecutionPermit } from '../confirmation/writeExecutionPermit'
-import * as directoryHandleWriterModule from '../confirmation/directoryHandleWriter'
+import { probeWritePathFact } from '../pathSecurity'
+import * as safeAtomicWriteModule from '../safeAtomicWrite'
 import { cancelActiveAgentTool } from '../activeAgentToolCancellation'
 import { registerActiveAgentToolCancellation } from '../activeAgentToolCancellation'
 import { createMemoryAppDb } from '../database/testHelpers'
@@ -55,11 +49,10 @@ describe('createRegisteredAgentTurnTools', () => {
     const execute = vi.fn(async () => ({ success: true, data: 'executed once' }))
     const registry = new TypedToolRegistry()
     registry.register(defineDirectTool({ name: 'lookup', actionClass: 'read', parseInput: (value) => value, execute }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     let authorizationVersion = 'policy-v1'
     const tools = createRegisteredAgentTurnTools({ requestId: 'policy-change-e2e', turnId: 'turn', registry,
-      permits, admission, createExecutionContext: () => ({ sessionId: 's', lane: 'desktop' }),
+      permits, createExecutionContext: () => ({ sessionId: 's', lane: 'desktop' }),
       resolveAuthorizationVersion: () => authorizationVersion })
     const facts = { toolName: 'lookup', actionClass: 'read' as const, baseRiskLevel: 'low' as const, signals: [], summary: { text: 'lookup' } }
     const ask = { type: 'require-confirm' as const, ruleId: 'lookup-ask', answerer: 'user' as const,
@@ -98,7 +91,7 @@ describe('createRegisteredAgentTurnTools', () => {
     registry.register(definePlannedTool({ name: 'lookup', actionClass: 'read', parseInput: (x: unknown) => x,
       plan: async (x: unknown) => x, execute: async () => ({ success: true }) }))
     const tools = createRegisteredAgentTurnTools({ requestId: 'policy-change', turnId: 'turn', registry,
-      permits: new InMemorySafetyPermitStore(), admission: new InMemoryExecutionAdmissionCoordinator(),
+      permits: new InMemoryExecutionPermitStore(),
       createExecutionContext: () => ({ sessionId: 's', lane: 'desktop' }), resolveAuthorizationVersion: () => 'v2' })
     const call = { invocationId: 'policy-change', toolCallId: 'call', toolName: 'lookup', input: {} }
     try {
@@ -112,7 +105,7 @@ describe('createRegisteredAgentTurnTools', () => {
     const execute = vi.fn(async () => ({ success: true, data: 'fresh policy approved' }))
     const registry = new TypedToolRegistry()
     registry.register(defineDirectTool({ name: 'write_file', actionClass: 'write', parseInput: (raw) => raw, execute }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('policy-drift-invocation', ['write_file'])
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: {
@@ -121,7 +114,6 @@ describe('createRegisteredAgentTurnTools', () => {
     let resolveCount = 0
     const tools = createRegisteredAgentTurnTools({
       requestId: 'policy-drift-request', turnId: 'policy-drift-turn', registry, permits,
-      admission: new InMemoryExecutionAdmissionCoordinator(),
       createExecutionContext: () => ({ sessionId: 'policy-drift-session', lane: 'wechat' }),
       resolveAuthorizationVersion: () => ++resolveCount === 1 ? 'before-change' : 'after-change'
     })
@@ -143,8 +135,7 @@ describe('createRegisteredAgentTurnTools', () => {
     const execute = vi.fn(async () => ({ success: true, data: 'retried after fresh authorization' }))
     const registry = new TypedToolRegistry()
     registry.register(defineDirectTool({ name: 'write_file', actionClass: 'write', parseInput: (raw) => raw, execute }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('deferred-stale-invocation', ['write_file'])
     let authorizationListener: (() => void) | undefined
@@ -154,7 +145,7 @@ describe('createRegisteredAgentTurnTools', () => {
       evaluate: async (binding) => ({ kind: 'allow' as const, authorizationVersion: binding.authorizationVersion })
     } })
     const tools = createRegisteredAgentTurnTools({ requestId: 'deferred-stale-request', turnId: 'deferred-stale-turn', registry,
-      permits, admission, createExecutionContext: () => ({ sessionId: 's', lane: 'wechat' }),
+      permits, createExecutionContext: () => ({ sessionId: 's', lane: 'wechat' }),
       resolveAuthorizationVersion: (_call, stage) => {
         if (stage.kind === 'recheck' && ++recheckVersionReads === 2 && authorizationListener) {
           currentVersion = 'policy-v2'
@@ -179,14 +170,14 @@ describe('createRegisteredAgentTurnTools', () => {
       .resolves.toMatchObject({ output: { success: true, data: 'retried after fresh authorization' }, isError: false })
     expect(authorizations).toBe(2)
     expect(execute).toHaveBeenCalledOnce()
-    expect(admission.executorEntries).toBe(1)
+    expect(permits.executorEntries).toBe(1)
   })
 
   it('executes a deferred original tool without a model turn, after fresh recheck and one-shot permit admission', async () => {
     const execute = vi.fn(async () => ({ success: true, data: 'approved execution' }))
     const registry = new TypedToolRegistry()
     registry.register(defineDirectTool({ name: 'write_file', actionClass: 'write', parseInput: (raw) => raw, execute }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('deferred-invocation', ['write_file'])
     const policyEvaluate = vi.fn(async (binding) => ({ kind: 'allow' as const, authorizationVersion: binding.authorizationVersion }))
@@ -195,7 +186,6 @@ describe('createRegisteredAgentTurnTools', () => {
     } })
     const tools = createRegisteredAgentTurnTools({
       requestId: 'deferred-resume-request', turnId: 'deferred-resume-turn', registry, permits,
-      admission: new InMemoryExecutionAdmissionCoordinator(),
       createExecutionContext: () => ({ sessionId: 'deferred-session', lane: 'wechat', toolUserConfirmed: false }),
       resolveAuthorizationVersion: () => 'policy-v2'
     })
@@ -224,7 +214,7 @@ describe('createRegisteredAgentTurnTools', () => {
     registry.register(defineDirectTool({ name: 'write_file', actionClass: 'write', parseInput: (raw) => raw, execute }))
     const tools = createRegisteredAgentTurnTools({
       requestId: 'deferred-predispatch-request', turnId: 'deferred-predispatch-turn', registry,
-      permits: new InMemorySafetyPermitStore(), admission: new InMemoryExecutionAdmissionCoordinator(),
+      permits: new InMemoryExecutionPermitStore(),
       createExecutionContext: () => ({ sessionId: 'deferred-predispatch-session', lane: 'wechat' }),
       resolveAuthorizationVersion: () => 'policy-v2'
     })
@@ -238,16 +228,14 @@ describe('createRegisteredAgentTurnTools', () => {
   it('deferred read restores its gate-issued permit before validating the confirmed plan', async () => {
     const input = { path: '/workspace/approved.txt' }
     const executor = { name: 'read_file', execute: vi.fn(async () => ({ success: true, data: 'approved read' })) }
-    const readTool = createReadRegisteredTools({ readFile: executor as never, listDirectory: executor as never,
-      grep: executor as never, readFeishuAttachment: executor as never })[0]!
+    const readTool = defineDirectTool({ name: 'read_file', actionClass: 'read', parseInput: (raw) => raw as Record<string, unknown>, execute: (i, ctx) => executor.execute(i, ctx.runtimeContext as never) })
     const registry = new TypedToolRegistry()
     registry.register(readTool)
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let tools!: ReturnType<typeof createRegisteredAgentTurnTools>
     const call = { invocationId: 'deferred-read-invocation', toolCallId: 'deferred-read-tool', toolName: 'read_file', input }
     tools = createRegisteredAgentTurnTools({
       requestId: 'deferred-read-request', turnId: 'deferred-read-turn', registry, permits,
-      admission: new InMemoryExecutionAdmissionCoordinator(),
       createExecutionContext: () => ({ requestId: 'deferred-read-request', toolUseId: call.toolCallId, sessionId: 'deferred-read-session', workDir: '/workspace' }),
       resolveAuthorizationVersion: () => 'policy-v1'
     })
@@ -255,11 +243,9 @@ describe('createRegisteredAgentTurnTools', () => {
     const result = await tools.executeDeferred(call, {
       confirmationReceipt: 'approval:deferred-read',
       authorizeInitial: async () => {
-        const readExecutionPermit = buildReadExecutionPermit({ requestId: 'deferred-read-request', toolUseId: call.toolCallId,
-          toolName: 'read_file', input, decisionRuleId: 'path-sensitive-read-confirm',
-          facts: [{ factId: 'read-fact', decisionRuleId: 'path-sensitive-read-confirm', normalizedPath: input.path,
-            zone: 'workdir-normal', targetKind: 'file' }] })
-        tools.updateExecutionContext(call, (context) => { context.readExecutionPermit = readExecutionPermit })
+        tools.updateExecutionContext(call, (context) => {
+          context.approvedPathScope = { normalizedPath: input.path, zone: 'workdir-normal', targetKind: 'file', decisionRuleId: 'path-sensitive-read-confirm' }
+        })
         return { kind: 'allow' as const }
       },
       authorize: async (_initial, recheck) => ({ kind: 'allow' as const, permitId: permits.issue(recheck, Date.now() + 30_000) })
@@ -285,10 +271,9 @@ describe('createRegisteredAgentTurnTools', () => {
     const registry = new TypedToolRegistry()
     registry.register(defineDirectTool({ name: 'write_file', actionClass: 'write', parseInput: (raw) => raw, execute }))
     registry.register(defineDirectTool({ name: 'read_file', actionClass: 'read', parseInput: (raw) => raw, execute: readExecute }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => ({ sessionId: 'async-session', lane: 'wechat' }), resolveAuthorizationVersion: () => 'policy-v1'
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ sessionId: 'async-session', lane: 'wechat' }), resolveAuthorizationVersion: () => 'policy-v1'
     })
     const now = Date.now()
     const todo = {
@@ -368,10 +353,9 @@ describe('createRegisteredAgentTurnTools', () => {
     const fullOutput = 'complete registered tool result '.repeat(8_000)
     const registry = new TypedToolRegistry()
     registry.register(defineDirectTool({ name: 'large_read', actionClass: 'read', parseInput: (raw) => raw, execute: async () => ({ success: true, data: fullOutput }) }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const registeredTools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => ({ sessionId, workDir: '/workspace' }), resolveAuthorizationVersion: () => 'policy-v1'
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ sessionId, workDir: '/workspace' }), resolveAuthorizationVersion: () => 'policy-v1'
     })
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['large_read'])
@@ -412,7 +396,7 @@ describe('createRegisteredAgentTurnTools', () => {
     registry.register(defineDirectTool({ name: 'custom-read', actionClass: 'read', parseInput: (raw) => raw, execute: async () => 'ok' }))
     registry.register(defineDirectTool({ name: 'write_file', parseInput: (raw) => raw, execute: async () => 'ok' }))
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits: new InMemorySafetyPermitStore(), admission: new InMemoryExecutionAdmissionCoordinator(),
+      requestId, turnId, registry, permits: new InMemoryExecutionPermitStore(),
       createExecutionContext: () => ({}), resolveAuthorizationVersion: () => 'policy-v1'
     })
 
@@ -429,7 +413,6 @@ describe('createRegisteredAgentTurnTools', () => {
     await fs.mkdir(mediaDir, { recursive: true })
     await fs.writeFile(attachmentPath, 'approved attachment')
     const toolInput = { attachmentId: 'attachment-1' }
-    const attachmentRegistry = new ReadConfirmationRegistry()
     const policyRules = [...DEFAULT_POLICY_RULES, {
       id: 'test-confirm-feishu-attachment', when: 'invocation' as const,
       match: { lane: ['feishu' as const], toolName: 'read_feishu_attachment', signals: ['feishu-media-target:inside'] },
@@ -441,19 +424,17 @@ describe('createRegisteredAgentTurnTools', () => {
       remoteContext: { source: 'feishu' as const, messageId, confirmPolicy: 'im_confirm' as const,
         feishuAttachments: [{ id: 'attachment-1', messageId, localPath: attachmentPath, fileName: 'brief.txt', mimeType: 'text/plain' }] },
       toolsConfig: DEFAULT_TOOLS_CONFIG, effectiveRules: policyRules, lanePackage: 'standard', decisionCache: { lookup: () => null },
-      shellPrecheck: { touchTrustedCommand() {} }, audit: { record() {} }, readConfirmationRegistry: attachmentRegistry
+      shellPrecheck: { touchTrustedCommand() {} }, audit: { record() {} }
     }
     const registry = new TypedToolRegistry()
-    registry.register(createReadRegisteredTools({
-      readFile: { name: 'read_file', execute: vi.fn() } as never,
-      listDirectory: { name: 'list_directory', execute: vi.fn() } as never,
-      grep: { name: 'grep', execute: vi.fn() } as never,
-      readFeishuAttachment: readFeishuAttachmentExecutor
-    }).find((tool) => tool.name === 'read_feishu_attachment')!)
-    const permits = new InMemorySafetyPermitStore()
+    registry.register(defineDirectTool({
+      name: 'read_feishu_attachment',
+      parseInput: (raw) => raw as Record<string, unknown>,
+      execute: (input, ctx) => readFeishuAttachmentExecutor.execute(input, ctx.runtimeContext as never)
+    }))
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => ({ workDir: userDataDir, userDataDir, sessionId: 'feishu-session', lane: 'feishu',
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ workDir: userDataDir, userDataDir, sessionId: 'feishu-session', lane: 'feishu',
         remoteContext: baseGateArgs.remoteContext }),
       resolveAuthorizationVersion: () => 'policy-v1'
     })
@@ -465,7 +446,7 @@ describe('createRegisteredAgentTurnTools', () => {
         toolUseId: current.toolCallId, phase: current.phase === 'recheck' ? 'recheck' : 'initial'
       } as never),
       evaluateGate: evaluateToolCallGate,
-      ...createAgentSdkStructuralPermitHandoff({ updateExecutionContext: tools.updateExecutionContext, readConfirmationRegistry: attachmentRegistry })
+      ...createAgentSdkStructuralPermitHandoff({ updateExecutionContext: tools.updateExecutionContext })
     })
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['read_feishu_attachment'])
@@ -519,10 +500,9 @@ describe('createRegisteredAgentTurnTools', () => {
     const reply = vi.fn(async () => ({ success: true, data: { replied: true } }))
     const registry = new TypedToolRegistry()
     for (const tool of createWeChatOutboundRegisteredTools({ send: { name: 'wechat_send', execute: vi.fn() } as never, reply: { name: 'wechat_reply', execute: reply } as never })) registry.register(tool)
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => context as never, resolveAuthorizationVersion: () => 'policy-v1'
+      requestId, turnId, registry, permits, createExecutionContext: () => context as never, resolveAuthorizationVersion: () => 'policy-v1'
     })
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['wechat_reply'])
@@ -564,24 +544,23 @@ describe('createRegisteredAgentTurnTools', () => {
     const registry = new TypedToolRegistry()
     const execute = vi.fn(async (_input: Record<string, unknown>, context: { runtimeContext?: Record<string, unknown> }) => ({ success: true, data: context.runtimeContext }))
     registry.register(definePlannedTool({ name: 'read_file', parseInput: (raw) => raw as typeof callInput, plan: async (value) => value, execute }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => ({ workDir: '/workspace/initial', toolUserConfirmed: false }),
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ workDir: '/workspace/initial', toolUserConfirmed: false }),
       refreshExecutionContext: (_call, stage, current) => {
         expect(stage).toEqual({ kind: 'recheck', confirmation: { receipt: 'approved', answerer: 'user' } })
-        current.readExecutionPermit = 'mutated-in-place'
-        return { workDir: '/workspace/current', toolUserConfirmed: true, readExecutionPermit: 'spoofed-replacement' }
+        current.approvedPathScope = 'mutated-in-place'
+        return { workDir: '/workspace/current', toolUserConfirmed: true, approvedPathScope: 'spoofed-replacement' }
       },
       resolveAuthorizationVersion: () => 'policy-v1'
     })
-    const structuralPermit = { permitId: 'read-permit-bound-to-initial-gate' }
+    const structuralScope = { normalizedPath: '/workspace/current/note.txt', zone: 'workdir-normal' as const, targetKind: 'file' as const }
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['read_file'])
     const safetyGate = new SafetyGate({
       capabilities, permitStore: permits,
       policy: { evaluate: async (binding) => {
-        if (binding.phase === 'initial-compat') tools.updateExecutionContext(identity, (context) => { context.readExecutionPermit = structuralPermit })
+        if (binding.phase === 'initial-compat') tools.updateExecutionContext(identity, (context) => { context.approvedPathScope = structuralScope })
         return binding.phase === 'initial-compat'
           ? { kind: 'ask', confirmationId: 'confirm-read', answerer: 'user', reasonCode: 'human-confirm' }
           : { kind: 'allow', authorizationVersion: binding.authorizationVersion }
@@ -601,23 +580,24 @@ describe('createRegisteredAgentTurnTools', () => {
     })
 
     expect(execute).toHaveBeenCalledWith(callInput, expect.objectContaining({ runtimeContext: expect.objectContaining({
-      workDir: '/workspace/current', toolUserConfirmed: true, readExecutionPermit: structuralPermit
+      workDir: '/workspace/current', toolUserConfirmed: true, approvedPathScope: structuralScope
     }) }))
   })
 
-  it('initial policy may attach invocation-private structural permits before fresh recheck', async () => {
+  it('initial policy may attach invocation-private structural scope before fresh recheck', async () => {
     const events: string[] = []
     const registry = new TypedToolRegistry()
-    const executor = { name: 'read_file', execute: async (_input: Record<string, unknown>, context: { readExecutionPermit?: unknown }) => {
-      events.push(`execute:${Boolean(context.readExecutionPermit)}`)
-      return { success: true, data: { text: 'ok' } }
-    } }
-    registry.register(createReadRegisteredTools({ readFile: executor as never, listDirectory: executor as never, grep: executor as never, readFeishuAttachment: executor as never })[0]!)
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    registry.register(defineDirectTool({
+      name: 'read_file',
+      parseInput: (raw) => raw as Record<string, unknown>,
+      execute: async (_input, ctx) => {
+        events.push(`execute:${Boolean((ctx.runtimeContext as { approvedPathScope?: unknown }).approvedPathScope)}`)
+        return { success: true, data: { text: 'ok' } }
+      }
+    }))
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission,
-      createExecutionContext: () => ({ workDir: '/workspace', requestId }),
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ workDir: '/workspace', requestId }),
       resolveAuthorizationVersion: () => 'policy-v1'
     })
     const providers = new ModelProviderRegistry()
@@ -629,12 +609,9 @@ describe('createRegisteredAgentTurnTools', () => {
     providers.register(route, { providerId: 'fake', stream: () => responses.shift()! })
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['read_file'])
-    const structuralPermit = buildReadExecutionPermit({ requestId, toolUseId: 'read-after-gate', toolName: 'read_file', input: { path: 'note.txt' }, facts: [
-      { factId: 'read-fact', decisionRuleId: 'read-workdir-allow', normalizedPath: '/workspace/note.txt', zone: 'workdir-normal', targetKind: 'file' }
-    ] })
     const permitHandoff = createAgentSdkStructuralPermitHandoff({ updateExecutionContext: tools.updateExecutionContext })
     const gateArgs = { toolName: 'read_file', toolInput: { path: 'note.txt' }, sessionId: 'session-read', workDir: '/workspace', userDataDir: '/tmp', effectiveRules: [], decisionCache: {}, shellPrecheck: { touchTrustedCommand() {} }, requestId, toolUseId: 'read-after-gate' } as never
-    const gateResult = { decision: { type: 'auto-allow', ruleId: 'read-workdir-allow', reason: 'workspace read' }, facts: {}, approvedFactIds: [], readExecutionPermit: structuralPermit }
+    const gateResult = { decision: { type: 'auto-allow', ruleId: 'read-workdir-allow', reason: 'workspace read' }, facts: {}, approvedFactIds: [], approvedPathScope: { normalizedPath: '/workspace/note.txt', zone: 'workdir-normal', targetKind: 'file' } }
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => {
       if (binding.phase === 'initial-compat') await permitHandoff.onInitialGateResult?.(binding, gateResult as never, gateArgs)
       return { kind: 'allow', authorizationVersion: binding.authorizationVersion }
@@ -646,19 +623,21 @@ describe('createRegisteredAgentTurnTools', () => {
     expect(events).toEqual(['execute:true'])
   })
 
-  it('write RegisteredTool binds a gate-issued permit after planning and rejects no-permit dispatch', async () => {
+  it('write RegisteredTool binds a gate-issued scope after planning', async () => {
     const events: string[] = []
     const registry = new TypedToolRegistry()
     const input = { path: '/workspace/note.txt', content: 'saved' }
-    const executor = { name: 'write_file', execute: async (_input: Record<string, unknown>, context: { writeExecutionPermit?: unknown }) => {
-      events.push(`execute:${Boolean(context.writeExecutionPermit)}`)
-      return { success: true, data: { saved: true } }
-    } }
-    registry.register(createWriteFileRegisteredTools({ writeFile: executor as never, editFile: executor as never })[0]!)
-    const permits = new InMemorySafetyPermitStore()
+    registry.register(defineDirectTool({
+      name: 'write_file',
+      parseInput: (raw) => raw as Record<string, unknown>,
+      execute: async (_input, ctx) => {
+        events.push(`execute:${Boolean((ctx.runtimeContext as { approvedPathScope?: unknown }).approvedPathScope)}`)
+        return { success: true, data: { saved: true } }
+      }
+    }))
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => ({ workDir: '/workspace', requestId }), resolveAuthorizationVersion: () => 'policy-v1'
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ workDir: '/workspace', requestId }), resolveAuthorizationVersion: () => 'policy-v1'
     })
     const providers = new ModelProviderRegistry()
     const responses = [
@@ -671,7 +650,7 @@ describe('createRegisteredAgentTurnTools', () => {
     capabilities.define(invocationId, ['write_file'])
     const permitHandoff = createAgentSdkStructuralPermitHandoff({ updateExecutionContext: tools.updateExecutionContext })
     const gateArgs = { toolName: 'write_file', toolInput: input, sessionId: 'session-write', workDir: '/workspace', userDataDir: '/tmp', effectiveRules: [], decisionCache: {}, shellPrecheck: { touchTrustedCommand() {} }, requestId, toolUseId: 'write-after-gate' } as never
-    const gateResult = { decision: { type: 'auto-allow', ruleId: 'write-workdir-allow', reason: 'workspace write' }, facts: {}, approvedFactIds: [], writePathFact: { rawPath: input.path, normalizedPath: input.path, zone: 'workdir-normal' as const, targetKind: 'missing' as const, parentReal: '/workspace', parentIdentity: { dev: 1, ino: 2, mode: 0o40755, size: 0, mtimeMs: 1, nlink: 2 } } }
+    const gateResult = { decision: { type: 'auto-allow', ruleId: 'write-workdir-allow', reason: 'workspace write' }, facts: {}, approvedFactIds: [], approvedPathScope: { normalizedPath: input.path, zone: 'workdir-normal' as const, targetKind: 'missing' as const } }
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => {
       if (binding.phase === 'initial-compat') await permitHandoff.onInitialGateResult?.(binding, gateResult as never, gateArgs)
       return { kind: 'allow', authorizationVersion: binding.authorizationVersion }
@@ -682,49 +661,23 @@ describe('createRegisteredAgentTurnTools', () => {
     expect(events).toEqual(['execute:true'])
   })
 
-  it('structural read and write adapters reject recheck if the gate supplied no permit', async () => {
-    const input = { path: '/workspace/note.txt', content: 'saved' }
-    const executor = { name: 'tool', execute: vi.fn(async () => ({ success: true })) }
-    const readTool = createReadRegisteredTools({ readFile: executor as never, listDirectory: executor as never, grep: executor as never, readFeishuAttachment: executor as never })[0]!
-    const writeTool = createWriteFileRegisteredTools({ writeFile: executor as never, editFile: executor as never })[0]!
-    for (const [tool, toolName, expected] of [[readTool, 'read_file', 'read-permit-missing'], [writeTool, 'write_file', 'write-permit-missing']] as const) {
-      const handle = await tool.begin(input, { requestId, toolUseId: `missing-${toolName}`, signal: new AbortController().signal, executionContext: { workDir: '/workspace' } as never })
-      handle.awaitConfirmation()
-      handle.confirm()
-      handle.beginValidation()
-      await expect(handle.validatePrepared({
-        requestId, toolUseId: `missing-${toolName}`, toolName,
-        runtimeContext: { workDir: '/workspace' }, signal: new AbortController().signal
-      } as never)).rejects.toThrow(expected)
-      handle.fail()
-      handle.release()
+  it('拒绝无输出 binding 的 automation 写目标（SYS-AUTOOUTPUT-001）', async () => {
+    const workDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hosted-auto-unbound-')))
+    try {
+      const input = { path: path.join(workDir, 'unbound.txt'), content: 'must not dispatch' }
+      const result = await writeFileExecutor.execute(input, {
+        workDir, userDataDir: workDir, requestId, toolUseId: 'automation-unbound-final-check', sessionId: 'session',
+        lane: 'automation', sendProgress: vi.fn(), signal: new AbortController().signal,
+        fileStateCache: new FileStateCache(), toolsConfig: DEFAULT_TOOLS_CONFIG,
+        approvedPathScope: {
+          normalizedPath: input.path, zone: 'outside-workdir', targetKind: 'missing',
+          decisionRuleId: 'automation-default-confirm', approval: 'confirmed', lane: 'automation'
+        }
+      })
+      expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'automation-output-binding-missing' } })
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true })
     }
-    expect(executor.execute).not.toHaveBeenCalled()
-  })
-
-  it('拒绝无输出 binding 的 automation 写许可并记录 final-check 不变量', async () => {
-    const input = { path: '/tmp/results/20261018/unbound.txt', content: 'must not dispatch' }
-    const executor = { name: 'write_file', execute: vi.fn(async () => ({ success: true })) }
-    const writeTool = createWriteFileRegisteredTools({ writeFile: executor as never, editFile: executor as never })[0]!
-    const toolUseId = 'automation-unbound-final-check'
-    const permit = buildWriteExecutionPermit({
-      requestId, toolUseId, toolName: 'write_file', input,
-      target: {
-        rawPath: input.path, normalizedPath: input.path, zone: 'outside-workdir', targetKind: 'missing',
-        parentReal: '/tmp/results/20261018', parentIdentity: { dev: 1, ino: 2, mode: 0o40755, size: 0, mtimeMs: 1, nlink: 1 }
-      },
-      decisionRuleId: 'automation-default-confirm', approval: 'confirmed', lane: 'automation'
-    })
-    const audit = { record: vi.fn() }
-
-    await expect(writeTool.begin(input, {
-      requestId, toolUseId, signal: new AbortController().signal,
-      executionContext: { requestId, toolUseId, sessionId: 'session', lane: 'automation', audit, writeExecutionPermit: permit }
-    } as never)).rejects.toThrow('automation-output-binding-missing')
-    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
-      event: 'policy.execution-veto', invariantId: 'SYS-AUTOOUTPUT-001', caseId: 'automation-output-binding-missing'
-    }))
-    expect(executor.execute).not.toHaveBeenCalled()
   })
 
   it('在每次结果投影时解析当前 workspace root，而不是复用初始目录快照', async () => {
@@ -734,10 +687,9 @@ describe('createRegisteredAgentTurnTools', () => {
       name: 'run_shell', parseInput: (raw) => raw as Record<string, unknown>, plan: async (value) => value,
       execute: async () => { currentWorkDir.value = '/workspace/new'; return { success: true, data: { cwd: '/workspace/new/project', status: 'succeeded' } } }
     }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => ({ workDir: currentWorkDir.value } as never),
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ workDir: currentWorkDir.value } as never),
       resolveAuthorizationVersion: () => 'policy-v1',
       workspaceRoot: '/workspace/old',
       resolveWorkspaceRoot: () => currentWorkDir.value
@@ -766,11 +718,10 @@ describe('createRegisteredAgentTurnTools', () => {
   it('resolves provider-visible aliases to the registered internal tool while preserving call identity', async () => {
     const registry = new TypedToolRegistry()
     registry.register(definePlannedTool({ name: 'lookup.internal', parseInput: (raw) => raw as { path: string }, plan: async (input) => input, execute: async () => 'ok' }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const executionContext = { workDir: '/workspace' }
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => executionContext as never,
+      requestId, turnId, registry, permits, createExecutionContext: () => executionContext as never,
       resolveAuthorizationVersion: async () => 'policy-v1'
     })
     const call = { invocationId, toolCallId: 'alias-1', toolName: 'lookup_internal', input: { path: 'a.txt' } }
@@ -789,10 +740,9 @@ describe('createRegisteredAgentTurnTools', () => {
     const registry = new TypedToolRegistry()
     const execute = vi.fn(async () => ({ success: true }))
     registry.register(definePlannedTool({ name: 'write_file', parseInput: (raw) => raw as { path: string }, plan: async (input) => input, execute }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => ({ workDir: '/workspace' } as never),
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ workDir: '/workspace' } as never),
       resolveAuthorizationVersion: async () => 'policy-material-v1'
     })
     const providers = new ModelProviderRegistry()
@@ -832,11 +782,9 @@ describe('createRegisteredAgentTurnTools', () => {
       validate: async () => { counts.validate += 1 },
       execute: async () => { counts.execute += 1; return { success: true, data: { written: true } } }
     }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission,
-      createExecutionContext: () => ({ workDir: '/workspace' } as never),
+      requestId, turnId, registry, permits, createExecutionContext: () => ({ workDir: '/workspace' } as never),
       resolveAuthorizationVersion: async () => 'policy-material-v1',
       mapExecutionResult: (result) => ({ output: result })
     })
@@ -876,8 +824,8 @@ describe('createRegisteredAgentTurnTools', () => {
       expect.objectContaining({ role: 'assistant', toolCalls: [expect.objectContaining({ id: 'write-once', name: 'write_file' })] }),
       expect.objectContaining({ role: 'tool', toolCallId: 'write-once' })
     ]))
-    expect(admission.executorEntries).toBe(1)
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.executorEntries).toBe(1)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
   })
 
   it('以 SDK turn lifecycle 驱动真实 RegisteredTool plan、recheck validation 与 permit-bound execute', async () => {
@@ -891,12 +839,10 @@ describe('createRegisteredAgentTurnTools', () => {
       validate: async (plan) => { events.push(`validate:${plan.canonicalPath}`) },
       execute: async (plan, context) => { events.push(`execute:${plan.canonicalPath}:${context.signal.aborted}`); return { success: true, data: { saved: true, apiKey: 'sk-abcdefghijklmnop' } } }
     }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
       requestId, turnId, registry,
-      permits, admission,
-      createExecutionContext: () => ({ workDir: '/workspace' } as never),
+      permits, createExecutionContext: () => ({ workDir: '/workspace' } as never),
       resolveAuthorizationVersion: async () => 'policy-material-v1'
     })
     const providers = new ModelProviderRegistry()
@@ -925,8 +871,8 @@ describe('createRegisteredAgentTurnTools', () => {
       'plan', 'gate:initial-compat', 'validate:/workspace/note.txt', 'gate:recheck', 'validate:/workspace/note.txt',
       'execute:/workspace/note.txt:false'
     ])
-    expect(admission.executorEntries).toBe(1)
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.executorEntries).toBe(1)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     const finished = (await history.read(invocationId)).events.find((event) => event.kind === 'tool-call-finished')
     expect(finished?.payload).toMatchObject({
       result: { success: true, data: { saved: true, apiKey: '<secret:redacted>' } },
@@ -944,7 +890,7 @@ describe('createRegisteredAgentTurnTools', () => {
     }))
     const tools = createRegisteredAgentTurnTools({
       requestId, turnId, registry,
-      permits: new InMemorySafetyPermitStore(), admission: new InMemoryExecutionAdmissionCoordinator(),
+      permits: new InMemoryExecutionPermitStore(),
       createExecutionContext: () => ({ workDir: '/workspace' } as never),
       resolveAuthorizationVersion: () => 'policy-material-v1'
     })
@@ -964,10 +910,9 @@ describe('createRegisteredAgentTurnTools', () => {
     const execute = vi.fn(async () => 'must not execute')
     const registry = new TypedToolRegistry()
     registry.register(definePlannedTool({ name: 'write_file', parseInput: (raw) => raw as { path: string }, plan: async (input) => input, execute }))
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      createExecutionContext: () => ({} as never), resolveAuthorizationVersion: async () => 'policy-material-v1'
+      requestId, turnId, registry, permits, createExecutionContext: () => ({} as never), resolveAuthorizationVersion: async () => 'policy-material-v1'
     })
     const providers = new ModelProviderRegistry()
     providers.register(route, { providerId: 'fake', stream: () => stream(
@@ -998,11 +943,9 @@ describe('createRegisteredAgentTurnTools', () => {
     registry.register(definePlannedTool({
       name: 'lookup', parseInput: (raw) => raw as { query: string }, plan: async (input) => input, execute
     }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission,
-      createExecutionContext: () => ({} as never), resolveAuthorizationVersion: () => 'policy-v1'
+      requestId, turnId, registry, permits, createExecutionContext: () => ({} as never), resolveAuthorizationVersion: () => 'policy-v1'
     })
     const call = { invocationId, toolCallId: 'canonical-input-binding', toolName: 'lookup', input: { query: 'approved query' } }
     const initial = await tools.prepareTool(call, { kind: 'initial' })
@@ -1015,9 +958,9 @@ describe('createRegisteredAgentTurnTools', () => {
       .rejects.toThrow('PREPARED_CALL_MISMATCH')
 
     expect(execute).not.toHaveBeenCalled()
-    expect(admission.executorEntries).toBe(0)
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
-    await expect(permits.consume(permitId, rechecked)).resolves.toEqual({ ok: true })
+    expect(permits.executorEntries).toBe(0)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.consumeAndLease(permitId, rechecked)).toEqual({ ok: true, lease: expect.any(Object), signal: expect.any(AbortSignal) })
   })
 
   it('SDK 用户确认 receipt 绑定到同一个 planned handle 后才 dispatch', async () => {
@@ -1030,11 +973,9 @@ describe('createRegisteredAgentTurnTools', () => {
       validate: async () => { events.push('validate') },
       execute: async (_plan, execution) => { executionReceipt = execution.userConfirmationReceipt; events.push('execute'); return 'written' }
     }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission,
-      createExecutionContext: () => ({} as never), resolveAuthorizationVersion: async () => 'policy-material-v1'
+      requestId, turnId, registry, permits, createExecutionContext: () => ({} as never), resolveAuthorizationVersion: async () => 'policy-material-v1'
     })
     const providers = new ModelProviderRegistry()
     const rounds = [
@@ -1062,7 +1003,7 @@ describe('createRegisteredAgentTurnTools', () => {
     })
     expect(events).toEqual(['plan', 'confirm:confirm-1', 'validate', 'validate', 'execute'])
     expect(executionReceipt).toBe('receipt-1')
-    expect(admission.executorEntries).toBe(1)
+    expect(permits.executorEntries).toBe(1)
   })
 
   it('宿主撤权事件会经 SDK dispatch lease 到达 planned executor', async () => {
@@ -1083,11 +1024,9 @@ describe('createRegisteredAgentTurnTools', () => {
       isToolRevoked: () => revoked,
       onRevocation: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } }
     }
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission,
-      createExecutionContext: () => ({} as never), resolveAuthorizationVersion: async () => 'policy-material-v1',
+      requestId, turnId, registry, permits, createExecutionContext: () => ({} as never), resolveAuthorizationVersion: async () => 'policy-material-v1',
       toolRevocations
     })
     const providers = new ModelProviderRegistry()
@@ -1116,7 +1055,7 @@ describe('createRegisteredAgentTurnTools', () => {
     for (const listener of [...listeners]) listener({ requestId, executionId: turnId, lane: 'desktop', toolName: 'write_file' })
     expect(executorSignal.aborted).toBe(true)
     await expect(runningTurn).rejects.toMatchObject({ code: 'INVOCATION_LIFECYCLE_INVALIDATED' })
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     expect(listeners.size).toBe(0)
     const events = (await history.read(invocationId)).events
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch', executorEntry: 'entered', invocationDisposition: 'authorization-invalidated' }) }))
@@ -1126,8 +1065,7 @@ describe('createRegisteredAgentTurnTools', () => {
   it('Hosted WeChat send executor 收到 claim 后撤权 signal，记录失败结果并释放 lease', async () => {
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest(requestId, 'wechat', turnId)
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let executorSignal!: AbortSignal
     let markEntered!: () => void
     const entered = new Promise<void>((resolve) => { markEntered = resolve })
@@ -1144,8 +1082,7 @@ describe('createRegisteredAgentTurnTools', () => {
     })
     registry.register(sendTool!)
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission,
-      toolRevocations: revocations,
+      requestId, turnId, registry, permits, toolRevocations: revocations,
       createExecutionContext: (call) => ({
         workDir: '/workspace', userDataDir: '/user-data', sessionId: 'wechat-session', requestId,
         toolUseId: call.toolCallId, signal: call.signal, lane: 'wechat',
@@ -1189,7 +1126,7 @@ describe('createRegisteredAgentTurnTools', () => {
     await expect(running).rejects.toMatchObject({ code: 'INVOCATION_LIFECYCLE_INVALIDATED' })
     expect(send).toHaveBeenCalledTimes(1)
     expect(providerCalls).toBe(1)
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     const events = (await history.read(invocationId)).events
     expect(events.find((event) => event.kind === 'tool-call-started')?.payload).toMatchObject({ toolCallId: 'hosted-wechat-send-revoke' })
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch', invocationDisposition: 'authorization-invalidated' }) }))
@@ -1197,8 +1134,7 @@ describe('createRegisteredAgentTurnTools', () => {
   })
 
   it('Hosted run_script 进程执行中撤权时以 unknown-after-dispatch 收尾', async () => {
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest(requestId, 'desktop', turnId)
     let executionSignal!: AbortSignal
@@ -1213,8 +1149,7 @@ describe('createRegisteredAgentTurnTools', () => {
     const registry = new TypedToolRegistry()
     registry.register(createRunScriptRegisteredTool({ name: 'run_script', execute: runScript } as never))
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission,
-      toolRevocations: revocations,
+      requestId, turnId, registry, permits, toolRevocations: revocations,
       createExecutionContext: (call) => ({
         workDir: '/workspace', userDataDir: '/user-data', requestId, toolUseId: call.toolCallId,
         signal: call.signal, toolsConfig: { scriptTimeout: 30, pythonPath: 'python' }
@@ -1253,15 +1188,14 @@ describe('createRegisteredAgentTurnTools', () => {
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch', invocationDisposition: 'authorization-invalidated' }) }))
     expect(providerCalls).toBe(1)
     expect(runScript).toHaveBeenCalledOnce()
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
   })
 
   it('运行中工具取消按 session、turn、toolCall 身份中止 SDK 执行租约', async () => {
     const sessionId = 'cancel-session'
     const activeTurnId = 'cancel-turn'
     const activeToolCallId = 'script-cancel-call'
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     let executionSignal!: AbortSignal
     let markEntered!: () => void
     const entered = new Promise<void>((resolve) => { markEntered = resolve })
@@ -1274,8 +1208,7 @@ describe('createRegisteredAgentTurnTools', () => {
     const registry = new TypedToolRegistry()
     registry.register(createRunScriptRegisteredTool({ name: 'run_script', execute: runScript } as never))
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId: activeTurnId, registry, permits, admission,
-      createExecutionContext: (call) => ({
+      requestId, turnId: activeTurnId, registry, permits, createExecutionContext: (call) => ({
         workDir: '/workspace', userDataDir: '/user-data', requestId, toolUseId: call.toolCallId,
         signal: call.signal, sessionId, toolsConfig: { scriptTimeout: 30, pythonPath: 'python' }
       } as never),
@@ -1311,7 +1244,7 @@ describe('createRegisteredAgentTurnTools', () => {
     await expect(running).rejects.toMatchObject({ code: 'TURN_CANCELLED' })
     expect((await history.read(invocationId)).events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch', invocationDisposition: 'cancelled' }) }))
     expect(runScript).toHaveBeenCalledOnce()
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     expect(cancelActiveAgentTool(sessionId, activeTurnId, activeToolCallId)).toBe(false)
   })
 
@@ -1323,14 +1256,12 @@ describe('createRegisteredAgentTurnTools', () => {
     let markRecheckStarted!: () => void
     const recheckStarted = new Promise<void>((resolve) => { markRecheckStarted = resolve })
     const recheckBarrier = new Promise<void>((resolve) => { finishRecheck = resolve })
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const runScript = vi.fn(async () => ({ success: true, data: 'script ran' }))
     const registry = new TypedToolRegistry()
     registry.register(createRunScriptRegisteredTool({ name: 'run_script', execute: runScript } as never))
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId: activeTurnId, registry, permits, admission,
-      createExecutionContext: (call) => ({
+      requestId, turnId: activeTurnId, registry, permits, createExecutionContext: (call) => ({
         workDir: '/workspace', userDataDir: '/user-data', requestId, toolUseId: call.toolCallId,
         signal: call.signal, sessionId, toolsConfig: { scriptTimeout: 30, pythonPath: 'python' }
       } as never),
@@ -1378,7 +1309,7 @@ describe('createRegisteredAgentTurnTools', () => {
     const registry = new TypedToolRegistry()
     registry.register(definePlannedTool({ name: 'test-tool', parseInput: (raw) => raw, plan: async (input) => input, execute: async () => 'unused' }))
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId: activeTurnId, registry, permits: new InMemorySafetyPermitStore(), admission: new InMemoryExecutionAdmissionCoordinator(),
+      requestId, turnId: activeTurnId, registry, permits: new InMemoryExecutionPermitStore(),
       createExecutionContext: () => ({}),
       resolveAuthorizationVersion: (_call, stage) => {
         if (stage.kind === 'recheck') throw new Error('RECHECK_FAIL')
@@ -1399,14 +1330,13 @@ describe('createRegisteredAgentTurnTools', () => {
   it('Hosted run_script 超时后以 unknown-after-dispatch 收尾且不再次请求模型', async () => {
     const workDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hosted-script-timeout-')))
     const markerPath = path.join(workDir, 'script-started.txt')
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest(requestId, 'desktop', turnId)
     const registry = new TypedToolRegistry()
     registry.register(createRunScriptRegisteredTool(runScriptExecutor))
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission, toolRevocations: revocations,
+      requestId, turnId, registry, permits, toolRevocations: revocations,
       createExecutionContext: (call) => ({
         workDir, userDataDir: path.join(workDir, '.userdata'), requestId, toolUseId: call.toolCallId,
         sessionId: 'script-timeout-session', signal: call.signal, fileStateCache: new Map(),
@@ -1448,15 +1378,14 @@ describe('createRegisteredAgentTurnTools', () => {
       expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch', executorEntry: 'entered' }) }))
       expect(providerCalls).toBe(2)
       expect(await fs.readFile(markerPath, 'utf8')).toBe('written')
-      expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     } finally {
       await fs.rm(workDir, { recursive: true, force: true })
     }
   }, 20_000)
 
   it('Hosted run_shell 子进程启动后撤权时以 unknown-after-dispatch 收尾', async () => {
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest(requestId, 'desktop', turnId)
     let markSpawned!: () => void
@@ -1464,7 +1393,7 @@ describe('createRegisteredAgentTurnTools', () => {
     const registry = new TypedToolRegistry()
     registry.register(runShellRegisteredTool)
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission, toolRevocations: revocations,
+      requestId, turnId, registry, permits, toolRevocations: revocations,
       createExecutionContext: (call) => ({
         workDir: process.cwd(), userDataDir: '/private/tmp', requestId, toolUseId: call.toolCallId,
         sessionId: 'shell-session', signal: call.signal, fileStateCache: new Map(),
@@ -1507,18 +1436,17 @@ describe('createRegisteredAgentTurnTools', () => {
     expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { reason: 'authorization-revoked' } })
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch', invocationDisposition: 'authorization-invalidated' }) }))
     expect(providerCalls).toBe(1)
-    await vi.waitFor(() => expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0), { timeout: 10_000 })
+    await vi.waitFor(() => expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0), { timeout: 10_000 })
   }, 20_000)
 
   it('Hosted run_shell 命令超时后以 unknown-after-dispatch 收尾且不再次请求模型', async () => {
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest(requestId, 'desktop', turnId)
     const registry = new TypedToolRegistry()
     registry.register(runShellRegisteredTool)
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission, toolRevocations: revocations,
+      requestId, turnId, registry, permits, toolRevocations: revocations,
       createExecutionContext: (call) => ({
         workDir: process.cwd(), userDataDir: '/private/tmp', requestId, toolUseId: call.toolCallId,
         sessionId: 'shell-timeout-session', signal: call.signal, fileStateCache: new Map(),
@@ -1560,7 +1488,7 @@ describe('createRegisteredAgentTurnTools', () => {
     expect(events.at(-1)?.kind).toBe('invocation-completed')
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch', executorEntry: 'entered' }) }))
     expect(providerCalls).toBe(2)
-    expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
   }, 20_000)
 
   it('Hosted write_file 原子 worker 丢失提交结果时以 unknown-after-dispatch 收尾', async () => {
@@ -1572,25 +1500,23 @@ describe('createRegisteredAgentTurnTools', () => {
     const target = await probeWritePathFact({
       rawPath: input.path, workDir, userDataDir, homeDir: os.homedir(), customSensitivePrefixes: []
     })
-    const permit = buildWriteExecutionPermit({
-      requestId, toolUseId: toolCallId, toolName: 'write_file', input, target,
-      decisionRuleId: 'confirmed-write', approval: 'confirmed'
-    })
-    const worker = vi.spyOn(directoryHandleWriterModule, 'writeFileAtomicallyBoundToDirectory')
-      .mockResolvedValue({ ok: false, caseId: 'write-directory-cancelled' })
+    const worker = vi.spyOn(safeAtomicWriteModule, 'safeAtomicWrite')
+      .mockRejectedValueOnce(new safeAtomicWriteModule.SafeAtomicWriteUncertainError('write-directory-cancelled'))
     try {
       const registry = new TypedToolRegistry()
-      for (const tool of createWriteFileRegisteredTools({ writeFile: writeFileExecutor, editFile: editFileExecutor })) registry.register(tool)
-      const permits = new InMemorySafetyPermitStore()
-      const admission = new InMemoryExecutionAdmissionCoordinator()
+      registry.register(defineDirectTool({
+        name: 'write_file',
+        parseInput: (raw) => raw as Record<string, unknown>,
+        execute: (i, ctx) => writeFileExecutor.execute(i, ctx.runtimeContext as never)
+      }))
+      const permits = new InMemoryExecutionPermitStore()
       const tools = createRegisteredAgentTurnTools({
-        requestId, turnId, registry, permits, admission,
-        createExecutionContext: (call) => ({
+        requestId, turnId, registry, permits, createExecutionContext: (call) => ({
           workDir, userDataDir, requestId, toolUseId: call.toolCallId, sessionId: 'write-session',
           sendProgress: vi.fn(), signal: call.signal ?? new AbortController().signal,
           fileStateCache: new FileStateCache(),
           toolsConfig: { ...DEFAULT_TOOLS_CONFIG, fileCheckpointingEnabled: false },
-          writeExecutionPermit: permit
+          approvedPathScope: { ...target, decisionRuleId: 'confirmed-write', approval: 'confirmed' as const }
         } as never),
         resolveAuthorizationVersion: () => 'write-policy-v1'
       })
@@ -1624,7 +1550,7 @@ describe('createRegisteredAgentTurnTools', () => {
       expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch' }) }))
       expect(providerCalls).toBe(2)
       expect(worker).toHaveBeenCalledOnce()
-      expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     } finally {
       worker.mockRestore()
       await fs.rm(workDir, { recursive: true, force: true })
@@ -1643,30 +1569,28 @@ describe('createRegisteredAgentTurnTools', () => {
     const target = await probeWritePathFact({
       rawPath: input.path, workDir, userDataDir, homeDir: os.homedir(), customSensitivePrefixes: []
     })
-    const permit = buildWriteExecutionPermit({
-      requestId, toolUseId: toolCallId, toolName: 'write_file', input, target,
-      decisionRuleId: 'confirmed-write', approval: 'confirmed'
-    })
-    const actualWrite = directoryHandleWriterModule.writeFileAtomicallyBoundToDirectory
-    const worker = vi.spyOn(directoryHandleWriterModule, 'writeFileAtomicallyBoundToDirectory').mockImplementation(async (workerInput) => {
-      const committed = await actualWrite(workerInput)
+    const actualWrite = safeAtomicWriteModule.safeAtomicWrite
+    const worker = vi.spyOn(safeAtomicWriteModule, 'safeAtomicWrite').mockImplementation(async (workerInput) => {
+      await actualWrite(workerInput)
       await fs.rename(writeDir, movedDir)
       await fs.symlink(replacementDir, writeDir, 'dir')
-      return committed
+      throw new safeAtomicWriteModule.SafeAtomicWriteUncertainError('post-commit-directory-drift')
     })
     try {
       const registry = new TypedToolRegistry()
-      for (const tool of createWriteFileRegisteredTools({ writeFile: writeFileExecutor, editFile: editFileExecutor })) registry.register(tool)
-      const permits = new InMemorySafetyPermitStore()
-      const admission = new InMemoryExecutionAdmissionCoordinator()
+      registry.register(defineDirectTool({
+        name: 'write_file',
+        parseInput: (raw) => raw as Record<string, unknown>,
+        execute: (i, ctx) => writeFileExecutor.execute(i, ctx.runtimeContext as never)
+      }))
+      const permits = new InMemoryExecutionPermitStore()
       const tools = createRegisteredAgentTurnTools({
-        requestId, turnId, registry, permits, admission,
-        createExecutionContext: (call) => ({
+        requestId, turnId, registry, permits, createExecutionContext: (call) => ({
           workDir, userDataDir, requestId, toolUseId: call.toolCallId, sessionId: 'write-session',
           sendProgress: vi.fn(), signal: call.signal ?? new AbortController().signal,
           fileStateCache: new FileStateCache(),
           toolsConfig: { ...DEFAULT_TOOLS_CONFIG, fileCheckpointingEnabled: false },
-          writeExecutionPermit: permit
+          approvedPathScope: { ...target, decisionRuleId: 'confirmed-write', approval: 'confirmed' as const }
         } as never),
         resolveAuthorizationVersion: () => 'write-policy-v1'
       })
@@ -1699,7 +1623,7 @@ describe('createRegisteredAgentTurnTools', () => {
       expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch' }) }))
       expect(providerCalls).toBe(2)
       expect(worker).toHaveBeenCalledOnce()
-      expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
       expect(await fs.readFile(path.join(movedDir, 'maybe-written.txt'), 'utf8')).toBe(input.content)
     } finally {
       worker.mockRestore()
@@ -1721,25 +1645,23 @@ describe('createRegisteredAgentTurnTools', () => {
     const target = await probeWritePathFact({
       rawPath: input.path, workDir, userDataDir, homeDir: os.homedir(), customSensitivePrefixes: []
     })
-    const permit = buildWriteExecutionPermit({
-      requestId, toolUseId: toolCallId, toolName: 'edit_file', input, target,
-      decisionRuleId: 'confirmed-edit', approval: 'confirmed'
-    })
-    const worker = vi.spyOn(directoryHandleWriterModule, 'writeFileAtomicallyBoundToDirectory')
-      .mockResolvedValue({ ok: false, caseId: 'write-directory-cancelled' })
+    const worker = vi.spyOn(safeAtomicWriteModule, 'safeAtomicWrite')
+      .mockRejectedValueOnce(new safeAtomicWriteModule.SafeAtomicWriteUncertainError('write-directory-cancelled'))
     try {
       const registry = new TypedToolRegistry()
-      for (const tool of createWriteFileRegisteredTools({ writeFile: writeFileExecutor, editFile: editFileExecutor })) registry.register(tool)
-      const permits = new InMemorySafetyPermitStore()
-      const admission = new InMemoryExecutionAdmissionCoordinator()
+      registry.register(defineDirectTool({
+        name: 'edit_file',
+        parseInput: (raw) => raw as Record<string, unknown>,
+        execute: (i, ctx) => editFileExecutor.execute(i, ctx.runtimeContext as never)
+      }))
+      const permits = new InMemoryExecutionPermitStore()
       const tools = createRegisteredAgentTurnTools({
-        requestId, turnId, registry, permits, admission,
-        createExecutionContext: (call) => ({
+        requestId, turnId, registry, permits, createExecutionContext: (call) => ({
           workDir, userDataDir, requestId, toolUseId: call.toolCallId, sessionId: 'edit-session',
           sendProgress: vi.fn(), signal: call.signal ?? new AbortController().signal,
           fileStateCache: cache,
           toolsConfig: { ...DEFAULT_TOOLS_CONFIG, fileCheckpointingEnabled: false },
-          writeExecutionPermit: permit
+          approvedPathScope: { ...target, decisionRuleId: 'confirmed-edit', approval: 'confirmed' as const }
         } as never),
         resolveAuthorizationVersion: () => 'edit-policy-v1'
       })
@@ -1773,7 +1695,7 @@ describe('createRegisteredAgentTurnTools', () => {
       expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch' }) }))
       expect(providerCalls).toBe(2)
       expect(worker).toHaveBeenCalledOnce()
-      expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     } finally {
       worker.mockRestore()
       await fs.rm(workDir, { recursive: true, force: true })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyPath } from './pathClassifier'
+import { classifyPath } from '../../pathSecurity'
 
 /**
  * merge-main-28 修复回归锚（修复计划 §5 批次 1.6）：pathClassifier 不在 28 个失败的链路上

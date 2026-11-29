@@ -22,7 +22,7 @@ import { assembleInvocation } from '../testSupport/invocationAssembler'
 import { DEFAULT_TOOLS_CONFIG, DEFAULT_WIKI_CONFIG } from '../../src/shared/domainTypes'
 import { evaluateToolCallGate } from '../confirmation/toolCallGate'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
 import { TypedToolRegistry, definePlannedTool } from '../tools/plannedToolRegistry'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
@@ -188,7 +188,7 @@ describe('production IM deferred approval producer', () => {
     const call = { invocationId: 'recursion-guard-request', toolCallId: 'recursive-read', toolName: 'read_file', input: { path: '/etc/hosts' } }
     const capabilities = new CapabilityRegistry()
     capabilities.define(call.invocationId, ['read_file'])
-    const gate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+    const gate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
     try {
       const binding = await registered.prepareTool(call, { kind: 'initial' })
       const resolved = await agentSdk.resolveGateArgs(binding, call)
@@ -224,7 +224,7 @@ describe('production IM deferred approval producer', () => {
       input: { path: 'llm-wiki/raw/source.md', content: 'overwrite' } }
     const capabilities = new CapabilityRegistry()
     capabilities.define(call.invocationId, ['write_file'])
-    const gate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+    const gate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
     try {
       const binding = await registered.prepareTool(call, { kind: 'initial' })
       const args = await agentSdk.resolveGateArgs(binding, call)
@@ -639,7 +639,7 @@ describe('production IM deferred approval producer', () => {
       input: { path: 'new.md', content: 'reviewed content' } }
     const capabilities = new CapabilityRegistry()
     capabilities.define(call.invocationId, ['write_file', 'run_shell'])
-    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
     try {
       const initialBinding = await registered.prepareTool(call, { kind: 'initial' })
       const diagnosticGate = await evaluateToolCallGate(await agentSdk.resolveGateArgs(initialBinding, call))
@@ -743,7 +743,7 @@ describe('production IM deferred approval producer', () => {
       input: { language: 'python', code: 'open("report.txt", "r").read()' } }
     const capabilities = new CapabilityRegistry()
     capabilities.define(call.invocationId, ['run_script'])
-    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
     try {
       const initialBinding = await registered.prepareTool(call, { kind: 'initial' })
       const initialGate = await evaluateToolCallGate(await agentSdk.resolveGateArgs(initialBinding, call))
@@ -799,7 +799,7 @@ describe('production IM deferred approval producer', () => {
       input: { path: '/etc/spaceassistant-im-policy-denied.txt', content: 'must not be written' } }
     const capabilities = new CapabilityRegistry()
     capabilities.define(call.invocationId, ['write_file', 'run_shell', 'run_lark_cli'])
-    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy })
+    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy })
     try {
       const binding = await registered.prepareTool(call, { kind: 'initial' })
       const outsideGate = await evaluateToolCallGate(await agentSdk.resolveGateArgs(binding, call))
@@ -843,7 +843,7 @@ describe('production IM deferred approval producer', () => {
       const deniedCapabilities = new CapabilityRegistry()
       deniedCapabilities.define(deniedCall.invocationId, ['run_lark_cli'])
       const deniedPolicy = deniedAssembler.agentSdk.createSafetyPolicy(registered, (name) => name)
-      const deniedSafetyGate = new SafetyGate({ capabilities: deniedCapabilities, permitStore: new InMemorySafetyPermitStore(), policy: deniedPolicy })
+      const deniedSafetyGate = new SafetyGate({ capabilities: deniedCapabilities, permitStore: new InMemoryExecutionPermitStore(), policy: deniedPolicy })
       await expect(deniedSafetyGate.evaluate(deniedBinding)).resolves.toMatchObject({ kind: 'deny', reasonCode: 'POLICY_DENY' })
       expect(larkExecutor).not.toHaveBeenCalled()
       expect(getDbConnection(db).prepare('SELECT count(*) AS count FROM deferred_todos').get()).toEqual({ count: 0 })

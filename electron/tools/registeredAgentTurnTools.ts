@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createPermitBoundToolExecutionPort, ToolExecutionRejectedError } from '../../packages/agent-sdk/src/toolExecutionPort'
-import type { ExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
-import type { PermitBinding, SafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import type { ExecutionPermitStore, PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import type { ToolPreparationStage } from '../../packages/agent-sdk/src/turn'
 import type { AgentToolRevocationPort } from '../../packages/agent-sdk/src/invocation'
 import type { RegisteredTool, ToolExecutionContext } from './plannedToolRegistry'
@@ -83,8 +82,7 @@ export function createRegisteredAgentTurnTools(input: {
   requestId: string
   turnId: string
   registry: { get(name: string): RegisteredTool | undefined; entries?(): readonly Readonly<{ name: string }>[] }
-  permits: SafetyPermitStore
-  admission: ExecutionAdmissionCoordinator
+  permits: ExecutionPermitStore
   createExecutionContext(call: TurnToolCall): unknown
   /** Resolve volatile invocation context again after confirmation and before fresh plan validation. */
   refreshExecutionContext?(call: TurnToolCall, stage: Extract<ToolPreparationStage, { kind: 'recheck' }>, current: Record<string, unknown>): Record<string, unknown> | Promise<Record<string, unknown>>
@@ -191,7 +189,7 @@ export function createRegisteredAgentTurnTools(input: {
       if (input.refreshExecutionContext) {
         const currentContext = record.runtimeContext
         if (!isRecord(currentContext)) throw new Error('PREPARED_EXECUTION_CONTEXT_NOT_REFRESHABLE')
-        const safetyOwned = Object.fromEntries(['readExecutionPermit', 'writeExecutionPermit', 'decisionRuleId', 'autoApprovedWrite', 'expectedScriptEnvironmentDigest', 'expectedScriptSettingsDigest', 'expectedScriptNetworkReviewCandidate', 'scriptNetworkReviewCandidate', 'sessionMessageGateDecision', 'sessionMessageAuthorizationGeneration', 'sessionMessageRuntimeGeneration'].flatMap((key) =>
+        const safetyOwned = Object.fromEntries(['approvedPathScope', 'decisionRuleId', 'autoApprovedWrite', 'expectedScriptEnvironmentDigest', 'expectedScriptSettingsDigest', 'expectedScriptNetworkReviewCandidate', 'scriptNetworkReviewCandidate', 'sessionMessageGateDecision', 'sessionMessageAuthorizationGeneration', 'sessionMessageRuntimeGeneration'].flatMap((key) =>
           Object.prototype.hasOwnProperty.call(currentContext, key) ? [[key, currentContext[key]]] : []
         ))
         const refreshed = await input.refreshExecutionContext(call, stage, currentContext)
@@ -279,7 +277,6 @@ export function createRegisteredAgentTurnTools(input: {
 
   const permitBoundExecution = createPermitBoundToolExecutionPort<TurnToolCall, TurnToolResult>({
     permits: input.permits,
-    admission: input.admission,
     allowedPhase: 'recheck',
     ...(subscribeRevocation ? { subscribeRevocation: (call: TurnToolCall, onRevocation: () => void) => subscribeRevocation(call, onRevocation) } : {}),
     isRevoked,

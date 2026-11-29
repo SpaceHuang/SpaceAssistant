@@ -42,15 +42,34 @@ import { getGrepExecutionProfile } from '../tools/grepExecutionProfile'
 import { normalizeGrepArgs } from '../tools/grepArgs'
 import { WIKI_VOCABULARY_PREFIX } from '../../src/shared/wikiConstants'
 import { hasUnsupportedV1ReadTarget, runExtractors, runExtractorsWithReadPathFact } from './extractors/runExtractors'
-import { probeReadPathFact, ReadPathProbeError, type ReadPathFact } from './extractors/readPathFacts'
+import {
+  classifyWriteTargetScope,
+  getEffectiveSensitivePrefixes,
+  probeReadPathFact,
+  probeWritePathFact,
+  ReadPathProbeError,
+  resolveSafeWorkDirPath,
+  WritePathProbeError,
+  type ApprovedPathScope,
+  type ReadPathFact,
+  type ReadTargetKind,
+  type WritePathFact
+} from '../pathSecurity'
 import { probeFeishuMediaTarget, type FeishuMediaTargetFact } from './extractors/feishuMediaFacts'
-import { classifyWriteTargetScope, probeWritePathFact, WritePathProbeError, type WritePathFact } from './extractors/writePathFacts'
 import { extractPathField } from '../toolPathField'
-import { resolveSafeWorkDirPath } from '../pathSecurity'
-import { buildReadExecutionPermit, readInputDigest, type ReadExecutionPermit, type ReadPermitScope } from './readExecutionPermit'
-import type { WriteExecutionPermit } from './writeExecutionPermit'
-import { readConfirmationRegistry, type ReadConfirmationRegistry } from './readConfirmationRegistry'
-import { validateDesktopReadV1 } from '../../src/shared/policy/readPolicyV1'
+import type { PathZone } from '../../src/shared/confirmation/types'
+
+function validateDesktopReadV1(input: { facts: ContentFacts; context: ExecutionContext; zone?: PathZone; targetKind?: ReadTargetKind; hasExplicitPath: boolean; hasUnsupportedPattern?: boolean }): Decision | undefined {
+  const { facts, context } = input
+  if (context.lane !== 'desktop' || !['read_file', 'grep'].includes(facts.toolName)) return { type: 'deny', ruleId: 'read-v1-scope-deny', reason: '读取工具不在 V1 desktop 范围内', disposition: 'forbidden', cause: 'read-v1-scope-deny' }
+  if (!input.hasExplicitPath || !input.zone || !input.targetKind) return { type: 'deny', ruleId: 'read-v1-facts-missing', reason: '读取目标事实缺失', disposition: 'forbidden', cause: 'read-v1-facts-missing' }
+  if (input.hasUnsupportedPattern) return { type: 'deny', ruleId: 'read-path-pattern-unsupported', reason: '读取目标不支持通配路径或多路径输入', disposition: 'forbidden', cause: 'read-path-pattern-unsupported' }
+  const allowed: ReadTargetKind[] = facts.toolName === 'grep'
+    ? ['file', 'directory', 'symlink', 'missing']
+    : ['file', 'symlink', 'missing']
+  if (!allowed.includes(input.targetKind)) return { type: 'deny', ruleId: 'read-v1-target-unsupported', reason: '读取目标类型不支持该工具（read_file 仅文件；grep 支持文件与目录）', disposition: 'forbidden', cause: 'read-v1-target-unsupported' }
+  return undefined
+}
 import type { SessionDirectoryGrantRecord } from '../../src/shared/sessionDirectoryGrant'
 import { matchSessionDirectoryGrant } from './sessionDirectoryGrantMatcher'
 import { DEFAULT_USER_CONFIRMATION_TIMEOUT_MS } from './confirmationTimeout'
@@ -97,7 +116,6 @@ function isWikiRawSignalTarget(args: { workDir: string; userDataDir: string; wik
 }
 import { precheckRunShellTool } from '../shell/shellToolLoopHelpers'
 import { classifyShellCommand, extractShellPathTokens, type ShellQuickClassification } from '../shell/shellQuickClassifier'
-import { getEffectiveSensitivePrefixes } from '../shell/shellSensitivePaths'
 import { matchAutomationGrepPermission, matchAutomationMcpPermission, matchAutomationScriptPermission, resolveAutomationShellWorkingDirectory } from '../butler/automationTaskPermissionMatch'
 import { evaluateFileToolAutoApproval } from '../tools/writeFileAutoApproval'
 import { extractHostname } from '../browser/urlSecurity'
@@ -246,7 +264,6 @@ export interface ToolCallGateArgs {
   requestId?: string
   invocationId?: string
   toolUseId?: string
-  readConfirmationRegistry?: ReadConfirmationRegistry
   /** Recheck-only mode forbids confirmation registration and trusted-command writes. */
   phase?: 'initial' | 'recheck'
   /** SDK host tells the evaluator a matching request was approved; SafetyPolicy still verifies rule/facts identity. */
@@ -282,8 +299,8 @@ export interface ToolCallGateResult {
   factsSnapshot?: import('../../src/shared/confirmation/invocationFactsSnapshot').InvocationFactsSnapshot
   approvedFactIds: Array<{ factId: string; decisionRuleId: string }>
   readTargetMapping?: Array<{ factId: string; decisionRuleId: string }>
-  readExecutionPermit?: ReadExecutionPermit
-  readPathFact?: import('./extractors/readPathFacts').ReadPathFact
+  approvedPathScope?: ApprovedPathScope
+  readPathFact?: ReadPathFact
   wechatMediaPathFact?: ReadPathFact
   feishuMediaFact?: FeishuMediaTargetFact
   writePathFact?: WritePathFact
@@ -295,7 +312,6 @@ export interface ToolCallGateResult {
   automationOutputBinding?: { binding: Extract<TargetBinding, { kind: 'output' }>; runOutputDir: string }
   /** Host-issued result-directory grant attestation; consumed by the execution permit final-check. */
   automationOutputScope?: AutomationRunOutputScope
-  writeExecutionPermit?: WriteExecutionPermit
   /** Host prepared execution plan projection for bounded Git-query approvals. */
   preparedShellReview?: { command: string; cwd: string; timeoutSeconds: number; shell: string; environmentKeys: string[]; environmentFingerprint: string; planDigest: string; behaviorCoverage: 'complete' | 'partial' }
   /** run_shell 预检通过时的结构化结果（供日志/确认卡片 hints）。 */
@@ -552,7 +568,7 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
 
   // ===== 事实提取 =====
   let facts: ContentFacts
-  let readPathFact: import('./extractors/readPathFacts').ReadPathFact | undefined
+  let readPathFact: ReadPathFact | undefined
   let wechatMediaPathFact: ReadPathFact | undefined
   let reviewedAttachmentContent: { path: string; fileName: string; content: string; contentDigest: string; inspectionCoverage: 'complete' | 'partial'; evidenceKinds: readonly string[] } | undefined
   let feishuMediaFact: FeishuMediaTargetFact | undefined
@@ -1108,7 +1124,7 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
   }
   const reviewScopeCandidate = await buildReviewScopeCandidate(args, lane, writePathFact, readPathFact)
   let reviewScopeEntry = reviewScopeCandidate ? args.reviewScopeCache?.lookup(reviewScopeCandidate) : null
-  let grepParentScopeMaterial: import('./readExecutionPermit').GrepParentScope | undefined
+  let grepParentScopeMaterial: { normalizedPath: string; ignoreDigest: string; extraExcludeDirNames: string[] } | undefined
   if (reviewScopeEntry?.inheritedParentScope && reviewScopeCandidate?.toolName === 'grep' && readPathFact?.identity) {
     const parentRoot = reviewScopeEntry.inheritedParentScope.root
     const relative = path.relative(path.resolve(args.workDir), parentRoot)
@@ -1131,13 +1147,9 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
         reviewScopeEntry = null
       } else {
         grepParentScopeMaterial = {
-          workDir: path.resolve(args.workDir),
           normalizedPath: parentRoot,
-          identity: { dev: parentStat.dev, ino: parentStat.ino, mode: parentStat.mode },
           ignoreDigest: reviewScopeEntry.inheritedParentScope.ignoreDigest,
-          engine: reviewScopeEntry.inheritedParentScope.engine,
-          engineFingerprint: reviewScopeEntry.inheritedParentScope.engineFingerprint,
-          extraExcludeDirNames: reviewScopeEntry.inheritedParentScope.extraExcludeDirNames
+          extraExcludeDirNames: [...reviewScopeEntry.inheritedParentScope.extraExcludeDirNames]
         }
       }
     } catch { reviewScopeEntry = null }
@@ -1392,67 +1404,59 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
   }
 
   if (args.phase !== 'recheck' && readPathFact && isPermitReadTool && decision.type === 'auto-allow' && (readPathFact.targetKind !== 'directory' || directoryPermittable)) {
-    // targetKind 归一：symlink→directory 也表达为 directory；grep 目录签 subtree scope——§7.4 改动 4
     const permitTargetKind = (isListDirectoryTool || args.toolName === 'grep') && isResolvedDirectory ? 'directory' as const : readPathFact.targetKind
-    const permitScope: ReadPermitScope | undefined = isListDirectoryTool
-      ? 'direct-entries'
+    const permitScope = isListDirectoryTool
+      ? 'direct-entries' as const
       : args.toolName === 'grep' && permitTargetKind === 'directory'
-        ? 'subtree'
+        ? 'subtree' as const
         : undefined
-    result.readExecutionPermit = buildReadExecutionPermit({
-      requestId: args.requestId ?? args.sessionId,
-      toolUseId: args.toolUseId ?? args.toolName,
-      toolName: args.toolName as 'read_file' | 'grep' | 'list_directory',
+    result.approvedPathScope = {
+      normalizedPath: readPathFact.normalizedPath,
+      zone: readPathFact.zone,
+      targetKind: permitTargetKind,
+      ...(permitScope ? { scope: permitScope } : {}),
       decisionRuleId: decision.ruleId,
-      input: args.toolInput,
-      facts: [{ factId: `fact-${readPathFact.normalizedPath}`, decisionRuleId: decision.ruleId, normalizedPath: readPathFact.normalizedPath, zone: readPathFact.zone, targetKind: permitTargetKind, ...(permitScope ? { scope: permitScope } : {}), ...(readPathFact.resolvedKind ? { resolvedKind: readPathFact.resolvedKind } : {}), ...(readPathFact.identity ? { identity: readPathFact.identity } : {}), ...(grepParentScopeMaterial && args.toolName === 'grep' ? { grepParentScope: grepParentScopeMaterial } : {}), ...(readPathFact.vocabularyPath ? { vocabularyPath: readPathFact.vocabularyPath } : {}), ...(selectedDirectoryGrant ? { directoryGrant: { grantId: selectedDirectoryGrant.grantId, sessionId: selectedDirectoryGrant.sessionId, realPath: selectedDirectoryGrant.realPath, identity: selectedDirectoryGrant.identity } } : {}) }]
-    })
-  } else if (args.phase !== 'recheck' && readPathFact && isPermitReadTool && decision.type === 'require-confirm' && decision.answerer === 'user' && (readPathFact.targetKind !== 'directory' || directoryPermittable)) {
-    const registry = args.readConfirmationRegistry ?? readConfirmationRegistry
-    const registration = {
-      requestId: args.requestId ?? args.sessionId,
-      toolUseId: args.toolUseId ?? args.toolName,
-      inputDigest: readInputDigest(args.toolInput),
-      factIds: [`fact-${readPathFact.normalizedPath}`],
-      ruleId: decision.ruleId,
-      expiresAt: Date.now() + (decision.timeoutMs ?? DEFAULT_USER_CONFIRMATION_TIMEOUT_MS)
+      lane,
+      factId: `fact-${readPathFact.normalizedPath}`,
+      ...(readPathFact.vocabularyPath ? { vocabularyPath: readPathFact.vocabularyPath } : {}),
+      ...(readPathFact.scopeBase ? { scopeBase: readPathFact.scopeBase } : {}),
+      ...(readPathFact.identity ? { identity: readPathFact.identity } : {}),
+      ...(grepParentScopeMaterial && args.toolName === 'grep' ? { grepParentScope: grepParentScopeMaterial } : {})
     }
-    // policy: initial or changed-target human approval must register these exact current facts.
-    const registered = registry.register(registration) || registry.matchesPending(registration)
-    if (!registered) decision = { type: 'deny', ruleId: 'read-confirmation-registration-failed', reason: '无法建立本次读取确认登记，已阻止执行' }
+  } else if (writePathFact && decision.type === 'auto-allow') {
+    result.approvedPathScope = {
+      normalizedPath: writePathFact.normalizedPath,
+      zone: writePathFact.zone,
+      targetKind: writePathFact.targetKind,
+      decisionRuleId: decision.ruleId,
+      lane,
+      approval: decision.ruleId === 'automation-bound-output-write-allow' || result.fileAutoApproved ? 'auto-allow' : 'confirmed',
+      parentReal: writePathFact.parentReal,
+      parentIdentity: writePathFact.parentIdentity,
+      ...(writePathFact.identity ? { identity: writePathFact.identity } : {}),
+      ...(writePathFact.vocabularyPath ? { vocabularyPath: writePathFact.vocabularyPath } : {}),
+      ...(writePathFact.scopeBase ? { scopeBase: writePathFact.scopeBase } : {}),
+      ...(result.automationOutputBinding ? { automationOutputBinding: result.automationOutputBinding } : {}),
+      ...(result.automationOutputScope ? { automationOutputScope: result.automationOutputScope } : {})
+    }
   }
 
   if (feishuMediaFact?.boundary === 'inside' && feishuMediaFact.targetKind === 'file' && feishuMediaFact.normalizedPath && feishuMediaFact.identity && (decision.type === 'auto-allow' || (decision.type === 'require-confirm' && args.phase !== 'recheck'))) {
     const factId = `fact-${feishuMediaFact.normalizedPath}`
     const readTarget = { factId, decisionRuleId: decision.ruleId }
     result.readTargetMapping = [readTarget]
-    if (decision.type === 'auto-allow') result.approvedFactIds = [readTarget]
-    else if (decision.type === 'require-confirm') {
-      const registry = args.readConfirmationRegistry ?? readConfirmationRegistry
-      const registration = {
-        requestId: args.requestId ?? args.sessionId,
-        toolUseId: args.toolUseId ?? args.toolName,
-        inputDigest: readInputDigest(args.toolInput),
-        factIds: [factId],
-        ruleId: decision.ruleId,
-        expiresAt: Date.now() + (decision.timeoutMs ?? DEFAULT_USER_CONFIRMATION_TIMEOUT_MS)
+    if (decision.type === 'auto-allow') {
+      result.approvedFactIds = [readTarget]
+      result.approvedPathScope = {
+        normalizedPath: feishuMediaFact.normalizedPath,
+        zone: 'outside-workdir',
+        targetKind: 'file',
+        decisionRuleId: decision.ruleId,
+        lane,
+        factId,
+        identity: feishuMediaFact.identity
       }
-      // policy: attachment confirmation follows the same exact-registration rule as file reads.
-      const registered = registry.register(registration) || registry.matchesPending(registration)
-      if (!registered) decision = { type: 'deny', ruleId: 'read-confirmation-registration-failed', reason: '无法建立本次附件读取确认登记，已阻止执行' }
     }
-  }
-
-  if (args.toolName === 'read_feishu_attachment' && feishuMediaFact?.boundary === 'inside' && feishuMediaFact.targetKind === 'file' && feishuMediaFact.normalizedPath && feishuMediaFact.identity && decision.type === 'auto-allow') {
-    const factId = `fact-${feishuMediaFact.normalizedPath}`
-    result.readExecutionPermit = buildReadExecutionPermit({
-      requestId: args.requestId ?? args.sessionId,
-      toolUseId: args.toolUseId ?? args.toolName,
-      toolName: 'read_feishu_attachment',
-      decisionRuleId: decision.ruleId,
-      input: args.toolInput,
-      facts: [{ factId, decisionRuleId: decision.ruleId, normalizedPath: feishuMediaFact.normalizedPath, zone: 'outside-workdir', targetKind: 'file', identity: feishuMediaFact.identity }]
-    })
   }
 
 
@@ -1550,13 +1554,6 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     }, migrationComplete: deps.migrationComplete,
     disabledRuleIds: []
   })
-  if (result.readExecutionPermit) {
-    result.readExecutionPermit = buildReadExecutionPermit({
-      ...result.readExecutionPermit,
-      decisionId: policyDecision.decisionId,
-      policyDependencyFingerprint: policyDecision.dependencyFingerprint
-    })
-  }
   const invariantId = SYSTEM_INVARIANT_ID_BY_GATE_RULE[decision.ruleId]
   audit.record({
     ts: Date.now(),
@@ -1629,7 +1626,7 @@ async function buildReviewScopeCandidate(
   args: ToolCallGateArgs,
   lane: ExecutionLane,
   writePathFact: WritePathFact | undefined,
-  readPathFact: import('./extractors/readPathFacts').ReadPathFact | undefined
+  readPathFact: ReadPathFact | undefined
 ): Promise<ReviewScopeCandidate | undefined> {
   if (!args.reviewScopeCache || args.reviewScopeEvidenceComplete !== true || !args.policyBinding || args.policyBinding.domain === 'automation') return undefined
   const grepReviewRule = args.effectiveRules.find((rule) => rule.id === 'grep-workdir-recursive-reusable')
