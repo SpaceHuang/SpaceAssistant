@@ -24,6 +24,7 @@
 | 2026-10-16 | `e1ec50a5` | IM dispatch final-check 绑定策略、执行批准对象版本化摘要（Phase 4） | `security-policy-execution-subjects.md`（本目录） | `executionSubject.ts` / `executionAuthorizationCheck.ts`；对象变化不执行且不改写原 decision |
 | 2026-10-16 | `df47283c` | 关闭三阶段源码计划：隐藏改判二次扫描归零（Phase 5） | `security-policy-final-decision-scan.md`（已归档） | 源码闭环；正式安装包、生产数据与真实 IM/MCP 渠道仍为外部待验 |
 | 2026-10-29 | —（本批文档整理） | 归位与状态更正：8 篇现行契约由 `docs/develop/` 根下移入本目录、15 件过程件归档（决策摘要抽取件保留在 in-flight，供 `docs/rules` 引用）；README 原「三阶段未实施」更正为「已收口」 | `../archive/safety-approval/`（映射见 `../archive/INDEX.md`） | 消除「双入口」与状态滞后；断言核验本轮未重跑（待按 `docs-guide` §6.5 重跑） |
+| 2026-11-30 | `9ec69ecf`..`a78a273a` | 安全审查去代偿与架构精简（阶段 0–4）：脚本全源码送审与 `shellQuickClassifier` 轻量分类；撤销 `readExecutionPermit` / 独立读目录子进程代偿，统一为 `ExecutionPermitStore` + `pathSecurity` 边界；合并去重并精简异步审批 SQLite 为 7 张表（v128）；预留 `ExecutionSandboxProvider` / `UnsandboxedHostProvider` 接缝 | `in-flight/security-review-sandbox-decompensation-execution-plan.md` | 源码闭环，确认卡/安全设置页微调完成；真实 IM/打包等外部验收项 `EXT-01`/`EXT-02` 待环境验证 |
 
 ## 存疑
 
