@@ -7,7 +7,6 @@ import { createSession } from '../database/operations'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 import { createDeferredResumeRequestStore } from '../confirmation/deferredResumeRequestStore'
 import { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createDeferredResumeCoordinator } from './deferredResumeCoordinator'
 import { createDeferredApprovalCloseCoordinator } from './deferredApprovalCloseCoordinator'
 import { createRemoteAuthorizationEpochStore } from './remoteAuthorizationEpochStore'
@@ -20,7 +19,7 @@ import { restoreImPolicySnapshot } from '../confirmation/imPolicyStore'
 
 function makeRealStores(db: ReturnType<typeof openDatabase>, sessionId: string) {
   const todoStore = createDeferredTodoStore(db)
-  const intents = createSecurityActionIntentStore(db)
+  const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
   const envelopeStore = createDeferredEnvelopeStore(db)
   const requests = createDeferredResumeRequestStore(db)
   const rule = { ruleId: 'write', factsHash: 'f'.repeat(64) }

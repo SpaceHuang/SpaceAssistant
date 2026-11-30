@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SecurityAuditEvent } from '../../src/shared/confirmation/types'
 import { recordPolicyExecutionVeto } from './audit'
-import { auditFactId } from './auditFactId'
+import { auditFactId } from './audit'
 
 describe('policy.execution-veto audit', () => {
   it('records binding and failure facts without target path', () => {

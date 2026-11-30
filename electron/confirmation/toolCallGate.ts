@@ -23,7 +23,7 @@ import type {
 } from '../../src/shared/domainTypes'
 import type {
   AuditSink
-} from './channels'
+} from './audit'
 import type {
   ContentFacts,
   Decision,
@@ -72,7 +72,7 @@ function validateDesktopReadV1(input: { facts: ContentFacts; context: ExecutionC
 }
 import type { SessionDirectoryGrantRecord } from '../../src/shared/sessionDirectoryGrant'
 import { matchSessionDirectoryGrant } from './sessionDirectoryGrantMatcher'
-import { DEFAULT_USER_CONFIRMATION_TIMEOUT_MS } from './confirmationTimeout'
+import { DEFAULT_USER_CONFIRMATION_TIMEOUT_MS } from './channels'
 import { SYSTEM_INVARIANT_ID_BY_GATE_RULE } from '../../src/shared/security/systemInvariantIds'
 import type { AutomationRunOutputScope, TargetBinding } from '../../src/shared/automationTaskTypes'
 import { matchesAutomationRunOutputWriteTarget, matchesBoundOutputWriteTarget } from '../butler/taskOutputDirectory'
@@ -130,7 +130,7 @@ import {
 } from '../remote/remoteToolPolicy'
 import { AuditedDecisionCache } from './auditedDecisionCache'
 import { getSecurityAuditLog } from './audit'
-import { auditFactId } from './auditFactId'
+import { auditFactId } from './audit'
 import { effectiveActionFor, type PolicyPackage } from '../../src/shared/policy/policyPackages'
 import { createPolicyDecision, selectPolicyDependencyRules } from '../../src/shared/policy/policyDecision'
 import type { ShellAnalysisResult } from '../shell/shellTypes'
@@ -1533,7 +1533,9 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     dependencyRules: selectPolicyDependencyRules({
       rules,
       matchingRuleIds: rules.filter((rule) => rule.when === 'invocation' && ruleMatchesInvocation(rule,
-        context.policyTier ? { ...facts, signals: [...facts.signals, { kind: 'policy-tier' as const, tier: context.policyTier }] } : facts,
+        context.policyTier && !facts.signals.some((s) => s.kind === 'policy-tier')
+          ? { ...facts, signals: [...facts.signals, { kind: 'policy-tier' as const, tier: context.policyTier }] }
+          : facts,
         context, deps)).map((rule) => rule.id),
       decisionRuleIds: [decision.ruleId]
     }),

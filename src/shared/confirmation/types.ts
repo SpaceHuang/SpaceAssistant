@@ -551,6 +551,8 @@ export interface ApprovalInvocation {
   profileId: string
   timeoutMs: number
   deadlineAt?: number
+  /** When true, caller (AgentChannel) owns the authoritative timeout timer. */
+  timeoutControlledByCaller?: boolean
 }
 
 /** 审批执行链结果：ok=false 时 cause 必须可区分（I4 / 审计五问）。 */

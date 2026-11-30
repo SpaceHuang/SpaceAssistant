@@ -25,7 +25,6 @@ import { createRemoteAuthorizationEpochStore } from './remote/remoteAuthorizatio
 import { remoteAuthorizationRegistry } from './remote/remoteAuthorizationRegistry'
 import { createDeferredTodoStore } from './confirmation/deferredTodoStore'
 import { ensureImPolicySnapshotAtStartup } from './confirmation/legacyImConfigBoundary'
-import { createDeferredTodoCapacityController } from './confirmation/deferredTodoCapacity'
 import { createImTaskControlCoordinator } from './remote/imTaskControlCoordinator'
 import { createDeferredTodoTaskControlSafetyPort } from './remote/deferredTodoTaskControlAdapter'
 import {
@@ -152,7 +151,7 @@ import { attachWindowMaximizeEvents, registerWindowControlsIpc } from './windowC
 import { isAllowedExternalUrl, openExternalLink } from './externalLink'
 import { createWorkDirManager, resolveWorkDirForSession, workDirAuthorizationBinding, workDirAuthorizationSnapshot, type WorkDirManager } from './workDirManager'
 import { FloatingNotificationManager } from './floatingNotificationManager'
-import { runStartupDecisionCacheCleanup } from './confirmation/cacheMaintenanceHooks'
+import { runStartupDecisionCacheCleanup } from './confirmation/auditedDecisionCache'
 import { runExemptionMigrationOnce } from './confirmation/exemptionMigrationRunner'
 import { runMcpConfirmPolicyMigrationOnce } from './confirmation/mcpConfirmPolicyMigration'
 import { runConfirmModeRetirementMigrationOnce } from './confirmation/confirmModeRetirementMigration'
@@ -1710,7 +1709,7 @@ app.whenReady().then(async () => {
     const taskControlRecovery = createImTaskControlCoordinator({
       db,
       safetyPort: createDeferredTodoTaskControlSafetyPort({
-        todoStore: createDeferredTodoStore(db, { capacity: createDeferredTodoCapacityController(db) }),
+        todoStore: createDeferredTodoStore(db),
         dispatchDeferred: async () => { throw new Error('DEFERRED_RESUME_DISPATCH_NOT_AVAILABLE_DURING_STARTUP') }
       })
     })

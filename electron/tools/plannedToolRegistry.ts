@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { stableSerialize } from '../../src/shared/stableSerialize'
 import type { ToolExecutionContext as RuntimeToolExecutionContext } from './types'
 
 const preparedInvocationBrand = Symbol('PreparedInvocation')
@@ -118,13 +119,6 @@ export class TypedToolRegistry {
   entries(): readonly RegisteredTool[] {
     return [...this.tools.values()]
   }
-}
-
-function stableSerialize(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined'
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`
-  const record = value as Record<string, unknown>
-  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize(record[key])}`).join(',')}}`
 }
 
 function digest(value: unknown): string {

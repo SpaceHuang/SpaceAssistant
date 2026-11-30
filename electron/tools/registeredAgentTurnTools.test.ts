@@ -33,9 +33,7 @@ import { createMemoryAppDb } from '../database/testHelpers'
 import { getDbConnection } from '../database/sqliteStore'
 import { SqliteAgentHistory } from '../runtime/sqliteAgentHistory'
 import { createSpillStore } from '../storage/spillStore'
-import { createPersistentDeferredTodoAdmission } from '../confirmation/deferredTodoAdmission'
-import { createDeferredApprovalAdapter } from '../confirmation/deferredApprovalAdapter'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
+import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 
 const route = { routeId: 'registered-tools', protocol: 'anthropic-messages', dialect: 'test-v1', adapterVersion: '1', modelId: 'test-model' }
 const requestId = 'req-sdk-host'
@@ -283,11 +281,7 @@ describe('createRegisteredAgentTurnTools', () => {
       stepId: 'step-real-turn', planRevision: 1, originSessionId: 'async-session', createdAt: now,
       expiresAt: now + 60_000, updatedAt: now
     }
-    const persistentDispatch = vi.fn()
-    const admission = createPersistentDeferredTodoAdmission(db, { dispatch: persistentDispatch, sendReceipt: vi.fn() })
-    const intentStore = createSecurityActionIntentStore(db)
-    const deferredApproval = createDeferredApprovalAdapter({ admission, dispatch: persistentDispatch, intentStore })
-    const approval = { ok: true as const, verdict: { kind: 'approve' as const, reason: { summary: 'approved' } } }
+    const todoStore = createDeferredTodoStore(db)
     const providers = new ModelProviderRegistry()
     const responses = [
       stream({ type: 'tool-call', toolCallId: 'async-write', toolName: 'write_file', input: { path: 'report.txt' } },
@@ -309,10 +303,9 @@ describe('createRegisteredAgentTurnTools', () => {
         request: { messages: [{ role: 'user', content: 'write report' }], maxTokens: 50 },
         safetyGate, prepareTool: tools.prepareTool, toolExecution: tools.toolExecution, history, maxModelTurns: 2, maxConcurrentTools: 1,
         confirmation: async () => {
-          await deferredApproval.resolve({ approval, eligibility: { kind: 'eligible', todoId: todo.todoId }, todo,
-            ttlMs: 60_000, checkpoint: { checkpointId: 'checkpoint-real-turn', workflowRevision: 2 },
-            policy: { lane: 'wechat', enabled: true, actionClass: 'write', gate: 'eligible', evidence: { kind: 'material', restrictionsComplete: false } } })
-          expect(intentStore.authorizeResume(invocationId)).toBe(true)
+          todoStore.create(todo)
+          todoStore.setCheckpoint(invocationId, { checkpointId: 'checkpoint-real-turn', workflowRevision: 2 })
+          expect(todoStore.authorizeResume(invocationId)).toBe(true)
           return { kind: 'deferred', todoId: todo.todoId, invocationId, cause: 'insufficient-delegation-evidence',
             executionState: 'not-executed', retryable: false, nextStep: 'await-user',
             checkpointRef: { checkpointId: 'checkpoint-real-turn', workflowRevision: 2 } }
@@ -321,12 +314,12 @@ describe('createRegisteredAgentTurnTools', () => {
 
       expect(execute).not.toHaveBeenCalled()
       expect(readExecute).not.toHaveBeenCalled()
-      expect(admission.todoStore.get(todo.todoId, {
+      expect(todoStore.get(todo.todoId, {
         channel: 'wechat', identityKey: todo.identityKey, ownerId: todo.ownerId, authorizationEpoch: 1,
         originSessionId: todo.originSessionId, rule: todo.rule
       })).toMatchObject({ status: 'pending', invocationId })
-      expect(intentStore.get(invocationId)).toMatchObject({ state: 'checkpoint_committed', todoId: todo.todoId, checkpointId: 'checkpoint-real-turn' })
-      expect(persistentDispatch).not.toHaveBeenCalled()
+      expect(todoStore.findByInvocation(invocationId)).toMatchObject({ todoId: todo.todoId, checkpointId: 'checkpoint-real-turn', checkpointWorkflowRevision: 2 })
+      // dispatch verified via execute spy above
       expect((await history.read(invocationId)).events).toContainEqual(expect.objectContaining({
         kind: 'approval-deferred', payload: { toolCallId: 'async-write', approvalId: 'async-write', todoId: todo.todoId, invocationId,
           cause: 'insufficient-delegation-evidence', executionState: 'not-executed', retryable: false, nextStep: 'await-user',

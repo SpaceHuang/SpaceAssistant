@@ -8,10 +8,21 @@ import type {
   ConfirmationPromptSendFailure,
   ConfirmRequest,
   MemoryTier,
-  RiskLevel
+  RiskLevel,
+  SecurityAuditEvent
 } from '../../src/shared/confirmation/types'
+import type { AppDatabase } from '../database'
 import type { PromptSendErrorCategory, PromptSendNotAttemptedErrorCategory, PromptSendResult } from './promptSend'
-import type { AuditSink } from './channels'
+import { getSecurityAuditLog, type AuditSink } from './audit'
+import { addTrustedCommand } from '../shell/shellCommandTrust'
+import { recordUserAnswerFromMemoryTiers } from './decisionCacheWriter'
+import {
+  reserveConfirmationSubmission,
+  commitConfirmationSubmissionWithWork,
+  reconcileConfirmationSubmission,
+  ConfirmationCommitRolledBackError,
+  ConfirmationCommitUnknownError
+} from './persistentConfirmationCommit'
 
 export interface ImPendingConfirm {
   /** Friendly metadata copied from the host MCP snapshot for user-facing confirmation only. */
@@ -529,5 +540,108 @@ export class ImChannel {
   /** 供测试检查最近一次 resolve 的记忆档位。 */
   lastMemory(id: string): MemoryTier | undefined {
     return this.pendingMemory.get(id)
+  }
+}
+
+export interface ImCommitActionInput {
+  channel: 'feishu' | 'wechat'
+  db: AppDatabase | undefined
+  entry: ImPendingConfirm
+  action: { kind: 'trust' | 'memory' | 'decision'; tier?: MemoryTier; approved: boolean }
+  getGeneration?: (channel: 'feishu' | 'wechat') => number
+  onTrustCommitted?: (entry: ImPendingConfirm) => void
+}
+
+function reconcileImUnknown(db: AppDatabase, submissionId: string): ImCommitResult {
+  const settled = reconcileConfirmationSubmission(db, submissionId)
+  if (settled?.outcome === 'committed') return { committed: true }
+  if (settled?.outcome === 'rolled_back') return { committed: false, canResubmit: true }
+  return { committed: false, unknown: true }
+}
+
+export function tryAddImShellTrust(
+  db: AppDatabase | undefined,
+  pending: ImPendingConfirm,
+  source: 'im-feishu' | 'im-wechat'
+): boolean {
+  if (pending.toolName !== 'run_shell' || !db) return false
+  const command = typeof pending.toolInput?.command === 'string' ? pending.toolInput.command : ''
+  if (!command.trim()) return false
+  return Boolean(addTrustedCommand(db, command, { source }))
+}
+
+/** Shared IM confirmation committer across Feishu and WeChat channels. */
+export function commitImConfirmationAction(input: ImCommitActionInput): ImCommitResult {
+  const { channel, db, entry, action, getGeneration, onTrustCommitted } = input
+  if (!db) return false
+  // IM 授权必须绑定创建确认项时的代际；历史/损坏 pending 没有代际时一律拒绝。
+  if (entry.authorizationGeneration == null || !getGeneration) return false
+  if (Date.now() >= entry.expiresAt) return false
+  if (entry.authorizationGeneration !== getGeneration(channel)) return false
+  const revision = (entry.commitRevision ?? 0) + 1
+  const plan = {
+    submissionId: `im:${entry.id}`,
+    confirmId: entry.confirmId ?? entry.id,
+    sessionId: entry.sessionId,
+    ownerId: entry.matchKey ?? entry.sessionId,
+    generation: entry.authorizationGeneration,
+    revision,
+    action: action.approved ? ('approved' as const) : ('denied' as const),
+    memory: action.kind === 'memory' ? ('written' as const) : ('none' as const)
+  }
+  try {
+    const reserved = reserveConfirmationSubmission(db, plan)
+    if (reserved?.kind === 'committed') {
+      entry.commitRevision = revision
+      return { committed: true }
+    }
+    if (reserved?.kind === 'unknown') {
+      entry.commitRevision = revision
+      return reconcileImUnknown(db, plan.submissionId)
+    }
+    if (reserved?.kind === 'not-committed') return { committed: false, canResubmit: reserved.canResubmit }
+    entry.commitRevision = revision
+    const deferredAudits: SecurityAuditEvent[] = []
+    const receipt = commitConfirmationSubmissionWithWork(
+      db,
+      plan,
+      () => {
+        if (Date.now() >= entry.expiresAt) throw new Error('confirmation-expired')
+        if (action.kind === 'decision') return
+        const ok =
+          action.kind === 'trust'
+            ? tryAddImShellTrust(db, entry, channel === 'feishu' ? 'im-feishu' : 'im-wechat')
+            : Boolean(
+                action.tier &&
+                  recordUserAnswerFromMemoryTiers({
+                    db,
+                    audit: { record: (event) => deferredAudits.push(event) },
+                    lane: channel,
+                    sessionId: entry.sessionId,
+                    key: action.tier.key,
+                    memoryTiers: entry.memoryTiers,
+                    answererKind: 'user',
+                    source: 'user-confirm'
+                  }) === undefined
+              )
+        if (!ok) throw new Error('confirmation-authority-write-failed')
+      },
+      `confirm:im:${entry.id}`,
+      1,
+      () => {
+        if (Date.now() >= entry.expiresAt) throw new Error('confirmation-expired')
+      }
+    )
+    if (receipt.kind === 'committed') {
+      deferredAudits.forEach((event) => getSecurityAuditLog().record(event))
+      if (action.kind === 'trust') onTrustCommitted?.(entry)
+      return { committed: true }
+    }
+    if (receipt.kind === 'unknown') return reconcileImUnknown(db, plan.submissionId)
+    return { committed: false, canResubmit: receipt.canResubmit }
+  } catch (error) {
+    if (error instanceof ConfirmationCommitUnknownError) return reconcileImUnknown(db, plan.submissionId)
+    if (error instanceof ConfirmationCommitRolledBackError) return { committed: false, canResubmit: Date.now() < entry.expiresAt }
+    return false
   }
 }

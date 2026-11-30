@@ -4,7 +4,6 @@ import type { ToolCallRecord } from '../../../shared/domainTypes'
 import type { ToolConfirmHandler } from '../../../shared/toolConfirm'
 import { runShellJustificationForDisplay } from '../../../shared/runShellJustification'
 import { ConfirmCardDecision } from './ConfirmCardDecision'
-import { MemoryTierSelect } from './MemoryTierSelect'
 import { useTypedTranslation } from '../../i18n/useTypedTranslation'
 
 type Props = {
@@ -49,6 +48,16 @@ export function ShellConfirmCard({ record, workDir, onConfirm }: Props) {
         ? commandHead!
         : t('confirm.shell.executeTitle')
   const memoryTierOptions = (record.memoryTiers ?? []).map((mt, i) => ({ label: mt.label, tier: i + 1 }))
+  const executionIsolation =
+    record.input.executionIsolation === 'sandboxed' || record.input.executionIsolation === 'unsandboxed'
+      ? record.input.executionIsolation
+      : undefined
+  const isolationBadge =
+    executionIsolation === 'sandboxed'
+      ? t('confirm.isolation.sandboxed')
+      : executionIsolation === 'unsandboxed'
+        ? t('confirm.isolation.unsandboxed')
+        : undefined
 
   const handleConfirm: ToolConfirmHandler = (approved, options) => {
     const sel = memoryTier
@@ -68,10 +77,18 @@ export function ShellConfirmCard({ record, workDir, onConfirm }: Props) {
         denyLabel={t('confirm.shell.deny')}
         onConfirm={handleConfirm}
         badges={
-          requiresRiskAck ? (
-            <span className="write-confirm-card__stat write-confirm-card__stat--risk">{t('confirm.shell.highRisk')}</span>
+          requiresRiskAck || isolationBadge ? (
+            <>
+              {requiresRiskAck ? (
+                <span className="write-confirm-card__stat write-confirm-card__stat--risk">{t('confirm.shell.highRisk')}</span>
+              ) : null}
+              {isolationBadge ? <span className="write-confirm-card__stat">{isolationBadge}</span> : null}
+            </>
           ) : undefined
         }
+        memoryTierOptions={memoryTierOptions}
+        memoryTier={memoryTier}
+        onMemoryTierChange={setMemoryTier}
       >
         <div className="write-confirm-card__subject shell-confirm-card__subject">
           {description ? (
@@ -153,7 +170,6 @@ export function ShellConfirmCard({ record, workDir, onConfirm }: Props) {
               <span className="write-confirm-card__trust-label">{t('toolCall.confirm.trustThisCommand')}</span>
             </label>
           ) : null}
-          <MemoryTierSelect options={memoryTierOptions} value={memoryTier} onChange={setMemoryTier} />
         </div>
       </ConfirmCardDecision>
     </div>

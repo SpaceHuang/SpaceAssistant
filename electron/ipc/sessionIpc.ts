@@ -11,7 +11,7 @@ import { scheduleSessionTitleOpenBackfillIfNeeded } from '../sessionTitleSuggest
 import { Session, SessionSkillsState } from '../../src/shared/domainTypes'
 import { UsageAttributionSummary, UsageDailyPoint, UsageDimensions, UsageStatsRangeArgs, UsageSummary } from '../../src/shared/usageStatsTypes'
 import { assertValidOptionalAnthropicBaseUrl } from '../claudeRequestGuards'
-import { clearDecisionCacheOnSessionDelete } from '../confirmation/cacheMaintenanceHooks'
+import { clearDecisionCacheOnSessionDelete } from '../confirmation/auditedDecisionCache'
 import { clearSessionToolResources } from '../toolChatLoop'
 import { dialectRetryBreaker } from '../shell/dialectRetryBreaker'
 import { getConfigValue } from '../database'

@@ -1,25 +1,26 @@
 import type { ExecutionLane, PolicyAction, PolicyRule } from '../confirmation/types'
 import { DEFAULT_POLICY_RULES } from './defaultRules'
-export { resolveImPolicyAction } from './imPolicyBehavior'
-export { imEffectiveActionFor } from './imPolicyBehavior'
-export { resolveImPolicyRulesForVersion } from './imPolicyBehaviorResolvers'
-export type { ResolveImPolicyRulesForVersionInput } from './imPolicyBehaviorResolvers'
+export {
+  resolveImPolicyAction,
+  imEffectiveActionFor,
+  resolveImPolicyRulesForVersion,
+  policyDomainForTrustedOrigin,
+  resolvePolicyBehavior
+} from './imPolicyBehavior'
 export type {
   ImPolicyAction,
   ImPolicyPackage,
   ImPolicyScenario,
-  ResolveImPolicyActionInput
-} from './imPolicyBehavior'
-export { policyDomainForTrustedOrigin } from './policyDomain'
-export type { PolicyDomain, TrustedPolicyOrigin } from './policyDomain'
-export { resolvePolicyBehavior } from './policyBehaviorVersion'
-export type {
+  ResolveImPolicyActionInput,
+  ResolveImPolicyRulesForVersionInput,
+  PolicyDomain,
+  TrustedPolicyOrigin,
   PolicyBehaviorResolver,
   PolicyBehaviorResolverInput,
   PolicyBehaviorResolvers,
   ResolvePolicyBehaviorInput
-} from './policyBehaviorVersion'
-import type { PolicyDomain } from './policyDomain'
+} from './imPolicyBehavior'
+import type { PolicyDomain } from './imPolicyBehavior'
 
 
 /**

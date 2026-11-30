@@ -45,8 +45,14 @@ export const APPROVAL_MAX_ROUNDS = 3
 export const DEFAULT_APPROVAL_MODEL = 'claude-haiku-4-5-20251001'
 
 /** 封闭只读工具集（Profile 工具集只能收窄，不能加宽——「免再审批」的安全前提）。 */
-import { APPROVAL_READONLY_TOOLS } from './approvalToolset'
-export { APPROVAL_READONLY_TOOLS }
+export const APPROVAL_READONLY_TOOLS: readonly string[] = [
+  'read_file',
+  'list_directory',
+  'grep',
+  'list_work_dirs',
+  'history.read',
+  'skills.read'
+]
 
 export interface ApprovalAgentDeps {
   /** P3：父调用规则集上界（嵌套交集；缺省 = 无上界约束）。 */
@@ -354,23 +360,21 @@ export async function runApprovalAgent(deps: ApprovalAgentDeps, inv: ApprovalInv
       }
     )
 
-    // 超时上界（Profile 有界性）：inv.timeoutMs 到期按 timeout 处理，不依赖内层自觉；
-    // 超时同时取消内层调用，避免孤儿 run 继续消耗
-    const timeoutPromise = new Promise<{ kind: 'timeout' }>((resolve) => {
-      timeoutHandle = setTimeout(() => {
-        signalChatCancel(acceptedTurn.turnId, AGENT_TURN_TIMEOUT_ABORT_REASON)
-        resolve({ kind: 'timeout' })
-      }, inv.timeoutMs)
-    })
-    // P1-3：派生 promise 必须带拒绝分支——timeout 胜出后孤儿 run 若以非取消错误 reject，
-    // 无 handler 会成为主进程 unhandledRejection；拒绝按 unavailable 语义记录（race 已结束则无害）
-    const raced = await Promise.race([
-      runPromise.then(
-        (r) => ({ kind: 'run' as const, r }),
-        () => ({ kind: 'run' as const, r: { ok: false as const, error: 'APPROVAL_RUN_REJECTED' } })
-      ),
-      timeoutPromise
-    ])
+    const mappedRunPromise = runPromise.then(
+      (r) => ({ kind: 'run' as const, r }),
+      () => ({ kind: 'run' as const, r: { ok: false as const, error: 'APPROVAL_RUN_REJECTED' } })
+    )
+    const raced = inv.timeoutControlledByCaller
+      ? await mappedRunPromise
+      : await Promise.race([
+          mappedRunPromise,
+          new Promise<{ kind: 'timeout' }>((resolve) => {
+            timeoutHandle = setTimeout(() => {
+              signalChatCancel(acceptedTurn.turnId, AGENT_TURN_TIMEOUT_ABORT_REASON)
+              resolve({ kind: 'timeout' })
+            }, inv.timeoutMs)
+          })
+        ])
     if (raced.kind === 'timeout') {
       return { ok: false, cause: 'timeout' }
     }

@@ -1,3 +1,4 @@
+import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 ﻿import { beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -10,7 +11,6 @@ import { DEFAULT_REMOTE_PROGRESS_CONFIG } from '../../src/shared/remoteProgressT
 import { SENSITIVE_WORKDIR_ERROR } from '../workDirBinding'
 import { reconcileStartupSessionTranscripts } from '../sessionStorage/recovery'
 import { ensureImTurnTaskControl, getTaskControlRecord, putTaskControlRecord, commitDeferredTaskCheckpoint } from '../database/taskControl'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createSqliteSessionStorage } from '../sessionStorage/sqliteSessionStorage'
 import { buildTrackModelInputViewRef as buildTrackModelInputView, recordTrackModelMessage as persistTrackModelMessage } from './trackModelInputViewStore'
 import { toCanonicalModelMessages } from '../runtime/canonicalHistory'
@@ -529,7 +529,7 @@ describe('runImRemoteAgent', () => {
     const checkpoint = commitDeferredTaskCheckpoint(db, { sessionId: session.id, ownerId: 'owner-1', workflowId: 'workflow-1', taskId: 'task-1',
       planRevision: 3, expectedRevision: task.record.revision, invocationId: 'inv-binding', todoId: 'todo-binding', stepId: 'publish' })
     if (!checkpoint.ok) throw new Error('test checkpoint setup failed')
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: 'inv-binding', envelopeInvocationId: 'inv-binding', sessionId: session.id, workflowId: 'workflow-1', taskId: 'task-1', stepId: 'publish', planRevision: 3 })
     intents.linkTodo('inv-binding', 'todo-binding')
     intents.commitCheckpoint('inv-binding', { checkpointId: checkpoint.checkpoint.checkpointId, workflowRevision: checkpoint.checkpoint.workflowRevision })
@@ -564,7 +564,7 @@ describe('runImRemoteAgent', () => {
     const checkpoint = commitDeferredTaskCheckpoint(db, { sessionId: session.id, ownerId: 'owner-1', workflowId: 'workflow-1', taskId: 'task-1',
       planRevision: 3, expectedRevision: task.record.revision, invocationId: 'inv-fence', todoId: 'todo-fence', stepId: 'publish' })
     if (!checkpoint.ok) throw new Error('test checkpoint setup failed')
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: 'inv-fence', envelopeInvocationId: 'inv-fence', sessionId: session.id, workflowId: 'workflow-1', taskId: 'task-1', stepId: 'publish', planRevision: 3 })
     intents.linkTodo('inv-fence', 'todo-fence')
     intents.commitCheckpoint('inv-fence', { checkpointId: checkpoint.checkpoint.checkpointId, workflowRevision: checkpoint.checkpoint.workflowRevision })

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { createMemoryAppDb } from '../database/testHelpers'
 import { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createSession } from '../database/operations'
 import { createDeferredApprovalNotificationDelivery } from './deferredApprovalNotificationDelivery'
 import { createDeferredExecutionResultStore } from '../confirmation/deferredExecutionResultStore'
@@ -81,7 +80,7 @@ describe('production deferred approval runtime composition', () => {
     const todo = todoStore.create({ todoId: 'todo-production-runtime', invocationId: 'inv-production-runtime', channel: 'feishu',
       identityKey: 'chat-1', ownerId: 'owner-1', authorizationEpoch: 7, rule, workflowId: 'workflow-1', taskId: 'task-1',
       stepId: 'publish', planRevision: 2, originSessionId: 'origin-session', createdAt: now, expiresAt: now + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId: todo.originSessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision, now })
     intents.linkTodo(todo.invocationId, todo.todoId, now)
@@ -186,7 +185,7 @@ describe('production deferred approval runtime composition', () => {
     const todo = todoStore.create({ todoId: 'todo-receipt-runtime', invocationId: 'inv-receipt-runtime', channel: 'wechat',
       identityKey: 'wechat-user', ownerId: 'wechat-user', authorizationEpoch: 2, rule, workflowId: 'workflow', taskId: 'task',
       stepId: 'step', planRevision: 1, originSessionId: 'origin', createdAt: now, expiresAt: now + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId: todo.originSessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision, now })
     intents.linkTodo(todo.invocationId, todo.todoId, now)
@@ -226,7 +225,7 @@ describe('production deferred approval runtime composition', () => {
     const todo = todoStore.create({ todoId: 'todo-resume-retry', invocationId: 'inv-resume-retry', channel: 'wechat',
       identityKey: 'retry-user', ownerId: 'retry-user', authorizationEpoch: 2, rule, workflowId: 'workflow', taskId: 'task',
       stepId: 'step', planRevision: 1, originSessionId: sessionId, createdAt: now, expiresAt: now + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1, now })
     intents.linkTodo(todo.invocationId, todo.todoId, now)

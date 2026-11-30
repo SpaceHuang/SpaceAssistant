@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { stableSerialize } from '../../src/shared/stableSerialize'
 import { createPermitBoundToolExecutionPort, ToolExecutionRejectedError } from '../../packages/agent-sdk/src/toolExecutionPort'
 import type { ExecutionPermitStore, PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import type { ToolPreparationStage } from '../../packages/agent-sdk/src/turn'
@@ -478,12 +479,6 @@ function sameCall(left: TurnToolCall, right: TurnToolCall): boolean {
 
 function sameBinding(left: PermitBinding, right: PermitBinding): boolean {
   return left.requestId === right.requestId && left.turnId === right.turnId && left.invocationId === right.invocationId && left.toolCallId === right.toolCallId && left.capabilityId === right.capabilityId && left.inputSnapshotHash === right.inputSnapshotHash && left.planDigest === right.planDigest && left.factsDigest === right.factsDigest && left.authorizationVersion === right.authorizationVersion && left.policyChanged === right.policyChanged && left.phase === right.phase
-}
-
-function stableSerialize(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined'
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`
-  return `{${Object.keys(value as Record<string, unknown>).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize((value as Record<string, unknown>)[key])}`).join(',')}}`
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

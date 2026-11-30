@@ -100,12 +100,26 @@ function walCheckpoint(conn: DatabaseSync, truncate = false): void {
   conn.exec(truncate ? 'PRAGMA wal_checkpoint(TRUNCATE)' : 'PRAGMA wal_checkpoint(PASSIVE)')
 }
 
+function backupBeforeMigrationIfNeeded(conn: DatabaseSync, dbPath: string): void {
+  if (dbPath === ':memory:' || !fs.existsSync(dbPath)) return
+  const hasSchemaMeta = conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'").get() !== undefined
+  if (!hasSchemaMeta) return
+  const row = conn.prepare('SELECT value FROM schema_meta WHERE key=?').get(SCHEMA_META_KEYS.schemaVersion) as { value: string } | undefined
+  const version = row ? Number.parseInt(row.value, 10) : 0
+  if (!Number.isSafeInteger(version) || version <= 0 || version >= DB_SCHEMA_VERSION) return
+  const backupPath = `${dbPath}.bak-pre-v${version}`
+  if (fs.existsSync(backupPath)) return
+  walCheckpoint(conn, true)
+  fs.copyFileSync(dbPath, backupPath)
+}
+
 export function openSqliteDatabase(dbPath: string, options?: OpenSqliteDatabaseOptions): AppDatabase {
   const dir = path.dirname(dbPath)
   fs.mkdirSync(dir, { recursive: true })
 
   const conn = new DatabaseSync(dbPath, { timeout: options?.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS })
   configureConnection(conn)
+  backupBeforeMigrationIfNeeded(conn, dbPath)
   initSchema(conn)
 
   const checkpoint = (truncate: boolean) => walCheckpoint(conn, truncate)

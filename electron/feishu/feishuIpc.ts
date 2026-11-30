@@ -26,9 +26,7 @@ import { cancelAllActiveChats } from '../chatCancelRegistry'
 import { getRemoteTaskController } from '../remote/remoteTaskController'
 import { remoteAuthorizationRegistry } from '../remote/remoteAuthorizationRegistry'
 import { createRemoteAuthorizationRevocationCoordinator } from '../remote/remoteAuthorizationRevocationCoordinator'
-import { createDeferredTodoCapacityController } from '../confirmation/deferredTodoCapacity'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { getSecurityAuditLog } from '../confirmation/audit'
 import { createDeferredApprovalNotificationDelivery } from '../remote/deferredApprovalNotificationDelivery'
 import { createWakeEventDispatcher } from '../remote/wakeEventDispatcher'
@@ -133,19 +131,16 @@ export function createFeishuBundle(deps: {
   const runner = new LarkCliRunner(() => readCfg().cliPath ?? '')
   const processedStore = new FeishuProcessedStore(userData)
   const auditLogger = new FeishuAuditLogger(userData)
-  const deferredTodoCapacity = createDeferredTodoCapacityController(deps.db)
-  const deferredTodos = createDeferredTodoStore(deps.db, { capacity: deferredTodoCapacity })
+  const deferredTodos = createDeferredTodoStore(deps.db)
   const deferredResumeRequests = createDeferredResumeRequestStore(deps.db)
   const deferredNotificationDelivery = createDeferredApprovalNotificationDelivery({
     db: deps.db,
     todoStore: deferredTodos,
-    intentStore: createSecurityActionIntentStore(deps.db),
     adapter: { send: (dto, recipient) => sendFeishuApprovalTextToTarget(runner, `open_id:${recipient.ownerId}`, dto.text) },
     audit: (event) => getSecurityAuditLog().record(event)
   })
-  const deferredIntentStore = createSecurityActionIntentStore(deps.db)
   const deferredProducer = createImDeferredApprovalProducer({ db: deps.db, channel: 'feishu', todoStore: deferredTodos,
-    capacity: deferredTodoCapacity, intentStore: deferredIntentStore, envelopeStore: createDeferredEnvelopeStore(deps.db),
+    envelopeStore: createDeferredEnvelopeStore(deps.db),
     notificationDelivery: deferredNotificationDelivery,
     isEnabled: () => readCfg().remoteEnabled,
     onFallback: (reason) => logFeishuCliEvent('error', 'feishu.async_approval.defer_failed', { reason }),

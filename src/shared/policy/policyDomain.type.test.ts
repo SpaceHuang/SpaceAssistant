@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import type { ExecutionLane } from '../confirmation/types'
-import { policyDomainForTrustedOrigin, type PolicyDomain, type TrustedPolicyOrigin } from './policyDomain'
+import { policyDomainForTrustedOrigin, type PolicyDomain, type TrustedPolicyOrigin } from './imPolicyBehavior'
 
 type IsAssignable<From, To> = [From] extends [To] ? true : false
 

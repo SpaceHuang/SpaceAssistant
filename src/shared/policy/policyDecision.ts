@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { stableSerialize } from '../stableSerialize'
 import type { Decision, PolicyRule } from '../confirmation/types'
 
 export type PolicyDomain = 'desktop' | 'im' | 'automation'
@@ -63,18 +64,6 @@ export function selectPolicyDependencyRules(input: {
   return selected
 }
 
-function stableSerialize(value: unknown): string {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value)
-  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    return `{${Object.keys(record).sort().filter((key) => record[key] !== undefined)
-      .map((key) => `${JSON.stringify(key)}:${stableSerialize(record[key])}`).join(',')}}`
-  }
-  throw new Error('POLICY_DEPENDENCY_NON_JSON')
-}
-
 export function fingerprintPolicyDependencies(input: PolicyDependencyInput): string {
   if (!input.policyVersion.trim() || !input.tier.trim() || !Number.isSafeInteger(input.policyRevision) || input.policyRevision < 0) {
     throw new Error('POLICY_DEPENDENCY_VERSION_INVALID')
@@ -95,7 +84,7 @@ export function fingerprintPolicyDependencies(input: PolicyDependencyInput): str
     })),
     disabledRuleIds: [...input.disabledRuleIds].sort()
   }
-  return `sha256:${createHash('sha256').update(stableSerialize(projection)).digest('hex')}`
+  return `sha256:${createHash('sha256').update(stableSerialize(projection, { strictJson: true })).digest('hex')}`
 }
 
 export function createPolicyDecision(input: {

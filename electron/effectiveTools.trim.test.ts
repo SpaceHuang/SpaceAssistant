@@ -103,11 +103,8 @@ describe('装配器嵌套裁剪断言（只能收窄不能加宽）', () => {
 })
 
 describe('审批白名单数据化平移（首个实例）', () => {
-  it('APPROVAL_READONLY_TOOLS 定义已迁移出 approvalAgent.ts（re-export 兼容）', async () => {
+  it('APPROVAL_READONLY_TOOLS 封闭集合定义保持不变', async () => {
     const { APPROVAL_READONLY_TOOLS } = await import('./confirmation/approvalAgent')
-    const toolset = await import('./confirmation/approvalToolset')
-    expect(APPROVAL_READONLY_TOOLS).toEqual(toolset.APPROVAL_READONLY_TOOLS)
-    // 封闭集合：白名单内容不变
-    expect(toolset.APPROVAL_READONLY_TOOLS).toEqual(['read_file', 'list_directory', 'grep', 'list_work_dirs', 'history.read', 'skills.read'])
+    expect(APPROVAL_READONLY_TOOLS).toEqual(['read_file', 'list_directory', 'grep', 'list_work_dirs', 'history.read', 'skills.read'])
   })
 })

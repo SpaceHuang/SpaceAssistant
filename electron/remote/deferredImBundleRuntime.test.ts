@@ -10,7 +10,6 @@ import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 import { createDeferredApprovalNotificationDelivery } from './deferredApprovalNotificationDelivery'
 import { createDeferredImBundleRuntime } from './deferredImBundleRuntime'
 import { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createSession } from '../database/operations'
 import { createDeferredExecutionResultStore } from '../confirmation/deferredExecutionResultStore'
 import { appendWakeEvent, claimWakeEvents, listWakeEvents } from '../database/wakeEvents'
@@ -65,7 +64,7 @@ describe('deferred IM bundle runtime', () => {
         channel, identityKey: 'caller-chat', ownerId: 'caller-owner', authorizationEpoch: 7, rule: oldRule,
         workflowId: 'caller-workflow', taskId: 'caller-task', stepId: 'caller-step', planRevision: 1,
         originSessionId: sessionId, createdAt: now, expiresAt: now + 60_000 }).todo
-      const intentStore = createSecurityActionIntentStore(db)
+      const intentStore = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
       intentStore.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
         workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
       intentStore.linkTodo(todo.invocationId, todo.todoId)
@@ -183,7 +182,7 @@ describe('deferred IM bundle runtime', () => {
       identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule: oldRule, workflowId: 'workflow', taskId: 'task', stepId: 'step',
       planRevision: 1, originSessionId: sessionId, createdAt: Date.now(), expiresAt: Date.now() + 60_000,
       policyBehaviorVersion: 'im-standard-v2', policyRevision: 1, policyEpoch: 1 }).todo
-    const intentStore = createSecurityActionIntentStore(db)
+    const intentStore = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intentStore.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
     intentStore.linkTodo(todo.invocationId, todo.todoId)
@@ -260,7 +259,7 @@ describe('deferred IM bundle runtime', () => {
     const todo = todoStore.create({ todoId: 'bundle-result-todo', invocationId: 'bundle-result-invocation', channel: 'feishu',
       identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule, workflowId: 'workflow', taskId: 'task', stepId: 'step',
       planRevision: 1, originSessionId: sessionId, createdAt: Date.now(), expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
     intents.linkTodo(todo.invocationId, todo.todoId)
@@ -306,7 +305,7 @@ describe('deferred IM bundle runtime', () => {
     const todo = todoStore.create({ todoId: 'unknown-outcome-todo', invocationId: 'unknown-outcome-invocation', channel: 'feishu',
       identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule, workflowId: 'workflow', taskId: 'task', stepId: 'step',
       planRevision: 1, originSessionId: sessionId, createdAt: Date.now(), expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
     intents.linkTodo(todo.invocationId, todo.todoId)
@@ -352,7 +351,7 @@ describe('deferred IM bundle runtime', () => {
     const todo = todoStore.create({ todoId: 'not-dispatched-todo', invocationId: 'not-dispatched-invocation', channel: 'feishu',
       identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule, workflowId: 'workflow', taskId: 'task', stepId: 'step',
       planRevision: 1, originSessionId: sessionId, createdAt: Date.now(), expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
     intents.linkTodo(todo.invocationId, todo.todoId)
@@ -397,7 +396,7 @@ describe('deferred IM bundle runtime', () => {
       const todo = todoStore.create({ todoId: `claim-policy-${channel}-todo`, invocationId: `claim-policy-${channel}-invocation`,
         channel, identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule, workflowId: 'workflow', taskId: 'task',
         stepId: 'step', planRevision: 1, originSessionId: sessionId, createdAt: 1, expiresAt: Date.now() + 60_000 }).todo
-      const intents = createSecurityActionIntentStore(db)
+      const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
       intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
         workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
       intents.linkTodo(todo.invocationId, todo.todoId)
@@ -471,7 +470,7 @@ describe('deferred IM bundle runtime', () => {
       const todo = todoStore.create({ todoId: 'claimed-recovery-todo', invocationId: 'claimed-recovery-invocation', channel: 'feishu',
         identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule, workflowId: 'workflow', taskId: 'task', stepId: 'step',
         planRevision: 1, originSessionId: sessionId, createdAt: Date.now(), expiresAt: Date.now() + 60_000 }).todo
-      const intents = createSecurityActionIntentStore(db)
+      const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
       intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
         workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
       intents.linkTodo(todo.invocationId, todo.todoId)

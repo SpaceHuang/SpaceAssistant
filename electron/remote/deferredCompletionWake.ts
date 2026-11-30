@@ -6,8 +6,8 @@ import type { RemoteTrackContext } from '../../src/shared/remoteTrack'
 
 export function readDeferredCompletionWake(db: AppDatabase, todoId: string) {
   const conn = getDbConnection(db)
-  const todo = conn.prepare(`SELECT t.todo_id,t.invocation_id,t.channel,t.identity_key,t.owner_id,t.origin_session_id,t.workflow_id,t.task_id,t.step_id,t.plan_revision,t.state,
-      t.track_id,t.authorization_epoch,i.checkpoint_id FROM deferred_todos t LEFT JOIN security_action_intents i ON i.invocation_id=t.invocation_id WHERE t.todo_id=?`).get(todoId) as {
+  const todo = conn.prepare(`SELECT todo_id,invocation_id,channel,identity_key,owner_id,origin_session_id,workflow_id,task_id,step_id,plan_revision,state,
+      track_id,authorization_epoch,checkpoint_id FROM deferred_todos WHERE todo_id=?`).get(todoId) as {
     todo_id: string; invocation_id: string; channel: 'feishu' | 'wechat'; identity_key: string; owner_id: string
     origin_session_id: string; workflow_id: string; task_id: string; step_id: string; plan_revision: number; state: string; checkpoint_id: string | null
     track_id: string | null; authorization_epoch: number

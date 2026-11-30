@@ -2,14 +2,16 @@ import type { AppDatabase } from '../database/sqliteStore'
 import { getDbConnection } from '../database/sqliteStore'
 import { runInTransaction } from '../database/transaction'
 import type { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
-import type { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { allocateDeferredApprovalShortCode } from './deferredApprovalIngress'
 import { buildDeferredApprovalNotification, type DeferredApprovalAttachmentInfo, type DeferredApprovalNotificationDto } from './deferredApprovalNotification'
 import type { SecurityAuditEvent } from '../../src/shared/confirmation/types'
 import { buildDeferredApprovalAuditEvent } from '../confirmation/deferredApprovalAudit'
 
 type TodoStore = ReturnType<typeof createDeferredTodoStore>
-type IntentStore = ReturnType<typeof createSecurityActionIntentStore>
+type IntentStore = {
+  get(invocationId: string): { todoId?: string | null; checkpointId?: string | null } | null
+  authorizeResume(invocationId: string): boolean
+}
 type Scope = { channel: 'feishu' | 'wechat'; identityKey: string; ownerId: string; authorizationEpoch: number }
 export type DeferredApprovalReplyTargetClassification = 'known' | 'unknown' | 'unavailable'
 type NotificationRow = {
@@ -35,11 +37,19 @@ const COLUMNS = `todo_id,notification_version,invocation_id,channel,identity_key
 export function createDeferredApprovalNotificationDelivery(input: {
   db: AppDatabase
   todoStore: TodoStore
-  intentStore: IntentStore
+  intentStore?: IntentStore
   adapter: { send(dto: DeferredApprovalNotificationDto, recipient: Pick<Scope, 'channel' | 'identityKey' | 'ownerId'>): Promise<{ messageId: string } | string | void> }
   allocateShortCode?: (scope: Pick<Scope, 'channel' | 'identityKey' | 'ownerId'>) => string | null
   audit(event: SecurityAuditEvent): void
 }) {
+  const isCheckpointAuthorized = (invocationId: string, todoId: string): boolean => {
+    if (input.intentStore) {
+      const intent = input.intentStore.get(invocationId)
+      return Boolean(intent && intent.todoId === todoId && input.intentStore.authorizeResume(invocationId))
+    }
+    const todo = input.todoStore.findByInvocation(invocationId)
+    return Boolean(todo && todo.todoId === todoId && todo.checkpointId && (todo.status === 'pending' || todo.status === 'dispatching'))
+  }
   // 压缩换入会整体替换底层 DatabaseSync：连接必须每函数入口现取，禁止工厂期捕获进闭包
   const liveConn = () => getDbConnection(input.db)
   const allocate = input.allocateShortCode ?? ((scope: Pick<Scope, 'channel' | 'identityKey' | 'ownerId'>) => allocateDeferredApprovalShortCode(input.db, scope))
@@ -110,8 +120,7 @@ export function createDeferredApprovalNotificationDelivery(input: {
     rule: { ruleId: string; factsHash: string }; safeActionSummary: string; safeTargetSummary?: string; impactSummary?: string
     reasonSummary?: string; userDelegation: string; untrustedMaterial: string; attachmentInfo?: DeferredApprovalAttachmentInfo; now: number
   }): { todo: NonNullable<ReturnType<TodoStore['get']>>; dto: DeferredApprovalNotificationDto } | null {
-    const intent = input.intentStore.get(request.invocationId)
-    if (!intent || intent.todoId !== request.todoId || !input.intentStore.authorizeResume(request.invocationId)) return null
+    if (!isCheckpointAuthorized(request.invocationId, request.todoId)) return null
     const todo = input.todoStore.get(request.todoId, {
       channel: request.channel, identityKey: request.identityKey, ownerId: request.ownerId,
       authorizationEpoch: request.authorizationEpoch, originSessionId: sessionForTodo(request.todoId), rule: request.rule
@@ -173,10 +182,9 @@ export function createDeferredApprovalNotificationDelivery(input: {
         channel: request.channel, identityKey: request.identityKey, ownerId: request.ownerId,
         authorizationEpoch: request.authorizationEpoch, originSessionId: sessionForTodo(request.todoId), rule: request.rule
       }, now)
-      const intent = input.intentStore.get(request.invocationId)
       const previous = list(request.todoId).at(-1)
       if (!todo || todo.status !== 'pending' || todo.invocationId !== request.invocationId ||
-        !intent || intent.todoId !== request.todoId || !input.intentStore.authorizeResume(request.invocationId) ||
+        !isCheckpointAuthorized(request.invocationId, request.todoId) ||
         !previous || previous.notificationVersion !== request.replacesNotificationVersion ||
         previous.state === 'invalidated') {
         return { state: 'not_ready' }
@@ -220,7 +228,7 @@ export function createDeferredApprovalNotificationDelivery(input: {
           channel: request.channel, identityKey: request.identityKey, ownerId: request.ownerId,
           authorizationEpoch: request.authorizationEpoch, originSessionId: sessionForTodo(mapped.todoId), rule: mapped.rule
         }, now)
-        if (!todo || todo.status !== 'pending' || todo.expiresAt <= now || !input.intentStore.authorizeResume(mapped.invocationId)) {
+        if (!todo || todo.status !== 'pending' || todo.expiresAt <= now || !isCheckpointAuthorized(mapped.invocationId, mapped.todoId)) {
           liveConn().prepare(`UPDATE deferred_approval_notifications SET state='invalidated',updated_at=?
             WHERE todo_id=? AND notification_version=? AND state='undelivered'`).run(now, mapped.todoId, mapped.notificationVersion)
           input.db.save()

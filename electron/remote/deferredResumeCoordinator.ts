@@ -4,7 +4,6 @@ import { runInTransaction } from '../database/transaction'
 import type { DeferredTodoAuthorization, DeferredTodoRecord } from '../confirmation/deferredTodoStore'
 import { createDeferredResumeRequestStore, type DeferredResumeRequest } from '../confirmation/deferredResumeRequestStore'
 import type { DeferredCallEnvelope } from '../confirmation/deferredEnvelopeStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createDeferredExecutionResultStore } from '../confirmation/deferredExecutionResultStore'
 import { getWakeEventRecoveryDelayMs } from '../database/wakeEvents'
 import type { SecurityAuditEvent } from '../../src/shared/confirmation/types'
@@ -52,7 +51,6 @@ export function createDeferredResumeCoordinator(input: {
   audit?(event: SecurityAuditEvent): void
 }) {
   const requests = createDeferredResumeRequestStore(input.db)
-  const intents = createSecurityActionIntentStore(input.db)
   const executionResults = createDeferredExecutionResultStore(input.db)
   const scopeClosed = (scope: { channel: 'feishu' | 'wechat'; identityKey: string; ownerId: string; sessionId: string }): boolean =>
     getDbConnection(input.db).prepare(`SELECT 1 FROM deferred_approval_closures WHERE channel=? AND identity_key=? AND owner_id=? AND session_id=?`)
@@ -94,7 +92,7 @@ export function createDeferredResumeCoordinator(input: {
       }
       if (todo.invocationId.trim() === '' || todo.originSessionId.trim() === '' ||
         scopeClosed({ channel: todo.channel, identityKey: todo.identityKey, ownerId: todo.ownerId, sessionId: todo.originSessionId }) ||
-        !intents.authorizeResume(todo.invocationId)) return { status: 'invalidated' }
+        !todo.checkpointId) return { status: 'invalidated' }
       const created = runInTransaction(getDbConnection(input.db), () => {
         const inserted = commitReceipt?.()
         if (inserted === false) return null
@@ -117,10 +115,9 @@ export function createDeferredResumeCoordinator(input: {
       const conn = getDbConnection(input.db)
       const rows = conn.prepare(`SELECT DISTINCT t.origin_session_id AS session_id FROM deferred_todos t
         JOIN deferred_execution_results r ON r.todo_id=t.todo_id
-        JOIN deferred_completion_outbox o ON o.todo_id=t.todo_id
         JOIN wake_events w ON w.session_id=t.origin_session_id AND w.event_type='safety-recovery'
           AND json_extract(w.payload_ref_json,'$.approvalId')=t.todo_id
-        WHERE t.channel=? AND r.state IN ('completion_outboxed','delivered') AND o.state IN ('pending','delivered')
+        WHERE t.channel=? AND r.state IN ('completion_outboxed','delivered') AND r.outbox_state IN ('pending','delivered')
           AND w.status IN ('pending','claimed')
         ORDER BY t.origin_session_id`).all(input.channel) as Array<{ session_id: string }>
       return rows.flatMap(({ session_id }) => {
@@ -165,7 +162,7 @@ export function createDeferredResumeCoordinator(input: {
           const todo = input.todoStore.get(request.todoId, authorization)
           if (!todo || todo.status !== 'pending' || !policyFenceCurrent(todo) || todo.invocationId !== request.invocationId || todo.originSessionId !== request.sessionId ||
             todo.workflowId.trim() === '' || todo.taskId.trim() === '' || todo.stepId.trim() === '' ||
-            !intents.authorizeResume(todo.invocationId)) {
+            !todo.checkpointId) {
             requests.invalidateByTodo(request.todoId)
             results.push({ requestId: request.requestId, status: 'invalidated' })
             continue

@@ -3,7 +3,6 @@ import type { ToolCallRecord } from '../../../shared/domainTypes'
 import type { ToolConfirmHandler } from '../../../shared/toolConfirm'
 import { ConfirmCardCollapsible } from './ConfirmCardCollapsible'
 import { ConfirmCardDecision } from './ConfirmCardDecision'
-import { MemoryTierSelect } from './MemoryTierSelect'
 import { pathBasename } from './toolCallDisplay'
 import { buildUnifiedDiffLines, diffLineStats, type DiffLine } from '../../../shared/writeDiffStats'
 import { useTypedTranslation } from '../../i18n/useTypedTranslation'
@@ -88,6 +87,9 @@ export function WriteConfirmCard({ record, onConfirm }: Props) {
             </>
           ) : undefined
         }
+        memoryTierOptions={memoryTierOptions}
+        memoryTier={memoryTier}
+        onMemoryTierChange={setMemoryTier}
       >
         {hasPreview ? (
           <div className="write-confirm-card__subject write-confirm-card__subject--diff">
@@ -114,7 +116,6 @@ export function WriteConfirmCard({ record, onConfirm }: Props) {
             </div>
           </div>
         ) : null}
-        <MemoryTierSelect options={memoryTierOptions} value={memoryTier} onChange={setMemoryTier} />
       </ConfirmCardDecision>
     </div>
   )

@@ -11,7 +11,8 @@ import {
   type ExecutionLane
 } from '../../src/shared/confirmation/types'
 import { signalChatCancel } from '../chatCancelRegistry'
-import type { AuditSink } from './channels'
+import { AGENT_TURN_TIMEOUT_ABORT_REASON } from '../../packages/agent-sdk/src/turn'
+import type { AuditSink } from './audit'
 import type { ApprovalAdmissionLike } from '../runtime/agentRuntime'
 
 function renderCommandSequence(parts: ReadonlyArray<{ text: string; connector?: string }>): string {
@@ -326,6 +327,7 @@ export class AgentChannel implements ConfirmationChannel {
       profileId,
       // P1-4 通道打通：req.timeoutMs 优先（决策层/回答者配置下发），缺省 30s 上界
       timeoutMs: effectiveTimeoutMs,
+      timeoutControlledByCaller: true,
       ...(this.deps.deadlineAt !== undefined ? { deadlineAt: this.deps.deadlineAt } : {})
     }
 
@@ -334,14 +336,14 @@ export class AgentChannel implements ConfirmationChannel {
     // 不进入 ApprovalInvocationResult（审批执行链的结果契约，内层不存在「外部取消」的定义者）
     let result: ApprovalInvocationResult | { ok: false; cause: 'cancelled'; summary?: string }
     try {
-      // 有界性（I4）：invokeApproval 竞速超时上界——内层实现自身另有超时，这里是通道级兜底
+      // 有界性（I4）：AgentChannel 为唯一权威超时控制者，到期直接取消内层并结算 timeout
       result = await new Promise<ApprovalInvocationResult | { ok: false; cause: 'cancelled'; summary?: string }>((resolve) => {
         let settled = false
         let approvalRelease: (() => void) | null = null
         const cancelApprovalQueue = () => { this.deps.approvalAdmission?.cancel(innerRequestId) }
         const timer = setTimeout(() => {
           if (settled) return
-          signalChatCancel(innerRequestId)
+          signalChatCancel(innerRequestId, AGENT_TURN_TIMEOUT_ABORT_REASON)
           finish({ ok: false, cause: 'timeout' })
         }, invocation.timeoutMs)
         const finish = (r: ApprovalInvocationResult | { ok: false; cause: 'cancelled'; summary?: string }) => {

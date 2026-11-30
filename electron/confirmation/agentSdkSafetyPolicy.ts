@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { stableSerialize } from '../../src/shared/stableSerialize'
 import type { SafetyDenyReason, SafetyPolicyPort } from '../../packages/agent-sdk/src/safetyGate'
 import type { CapabilityLookup } from '../../packages/agent-sdk/src/capability'
 import type { PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
@@ -330,12 +331,6 @@ export function createAgentSdkStructuralPermitHandoff(input: {
       return true
     }
   }
-}
-
-function stableSerialize(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined'
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`
-  return `{${Object.keys(value as Record<string, unknown>).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize((value as Record<string, unknown>)[key])}`).join(',')}}`
 }
 
 /** final-check: an approved run_script call is bound to its host-computed code, parameter and environment digests. */

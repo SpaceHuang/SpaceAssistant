@@ -53,6 +53,16 @@ export function ScriptConfirmCard({ record, onConfirm, reasonLabel }: Props) {
   const findings = record.scriptFindings ?? []
   const visibleFindings = findingsExpanded ? findings : findings.slice(0, 3)
   const hiddenFindingCount = Math.max(0, findings.length - 3)
+  const executionIsolation =
+    record.input.executionIsolation === 'sandboxed' || record.input.executionIsolation === 'unsandboxed'
+      ? record.input.executionIsolation
+      : undefined
+  const isolationBadge =
+    executionIsolation === 'sandboxed'
+      ? t('confirm.isolation.sandboxed')
+      : executionIsolation === 'unsandboxed'
+        ? t('confirm.isolation.unsandboxed')
+        : undefined
 
   return (
     <div className="write-confirm-card script-confirm-card">
@@ -62,6 +72,7 @@ export function ScriptConfirmCard({ record, onConfirm, reasonLabel }: Props) {
         allowLabel={t('confirm.script.allow')}
         denyLabel={t('confirm.script.deny')}
         onConfirm={onConfirm}
+        badges={isolationBadge ? <span className="write-confirm-card__stat">{isolationBadge}</span> : undefined}
       >
         <div className="write-confirm-card__subject script-confirm-card__subject">
           {pathHint ? <p className="write-confirm-card__subject-note script-confirm-card__path-hint">{pathHint}</p> : null}

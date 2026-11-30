@@ -14,8 +14,6 @@ import { useTypedTranslation } from '../../i18n/useTypedTranslation'
 
 const MODEL: SecuritySettingsModelPayload = {
   packages: { desktop: 'standard', wechat: 'standard', feishu: 'standard', automation: 'standard' },
-  deniedTools: [],
-  memoryEntries: [],
   audit: { retentionDays: 180, haveAuditLog: true },
   rules: [
     {
@@ -726,5 +724,32 @@ describe('生效动作与动作域（P2：显示=实际，动作域按 lane）',
     const panel = await openLaneTab('IM 远程')
     expect(within(panel).getByText('当前 IM 远程仍保留升级前的策略行为；查看上方规则变化后，可选择切换到新版标准策略。')).toBeTruthy()
     expect(within(panel).queryByText(/标准：桌面普通出站/)).toBeNull()
+  })
+
+  it('IM 非 custom 套餐不继承桌面覆盖也不应用残余 imRuleOverrides', async () => {
+    window.api.securityGetSettingsModel = vi.fn().mockResolvedValue({
+      ...MODEL,
+      rules: MODEL.rules.map((rule) =>
+        rule.id === 'mcp-tool-ask' ? { ...rule, action: 'allow', overridden: true } : rule
+      )
+    })
+    window.api.securityReadPolicyForLane = vi.fn().mockResolvedValue({
+      domain: 'im', policyBehaviorVersion: 'im-standard-v2', revision: 2,
+      snapshot: { selectedPackage: 'standard', ruleOverrides: { 'im-write-ask': 'allow', 'mcp-tool-ask': 'allow' } }
+    })
+    renderTab()
+    const panel = await openLaneTab('IM 远程')
+    const writeRow = (await within(panel).findByText('im-write-ask')).closest('tr')!
+    expect(within(writeRow as HTMLElement).getByText('人工批准')).toBeTruthy()
+    expect(within(writeRow as HTMLElement).queryByText('已覆盖')).toBeNull()
+    const mcpRow = (await within(panel).findByText('mcp-tool-ask')).closest('tr')!
+    expect(within(mcpRow as HTMLElement).queryByText('已覆盖')).toBeNull()
+  })
+
+  it('审计筛选事件列表对齐 SecurityAuditEventKind（含 execution-veto 与 deferred-approval）', async () => {
+    const { AUDIT_EVENT_KINDS } = await import('./SecurityAuditPanel')
+    expect(AUDIT_EVENT_KINDS).toContain('policy.execution-veto')
+    expect(AUDIT_EVENT_KINDS).toContain('deferred-approval.pending')
+    expect(AUDIT_EVENT_KINDS).toContain('deferred-approval.result')
   })
 })
