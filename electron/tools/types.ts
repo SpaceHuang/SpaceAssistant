@@ -102,6 +102,8 @@ export interface ToolExecutionContext {
   ) => ChildProcess
   /** run_shell 有效输出模式（主进程在 toolChatLoop 解析） */
   shellOutputMode?: 'plain' | 'terminal'
+  /** Execution sandbox provider injected by the host runtime. */
+  sandboxProvider?: import('../../src/shared/security/sandboxProvider').ExecutionSandboxProvider
   signal: AbortSignal
   fileStateCache: import('../fileStateCache').FileStateCache
   toolsConfig: ToolsConfig

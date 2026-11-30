@@ -914,6 +914,8 @@
         "script-declared-path-scope-allow-desktop": "The script declares read-only access within the working directory and matches the safety analysis (no confirmation when enabled in settings).",
         "script-unmodeled-path-ask": "The script contains an unmodeled call; you can choose to trust the same script for this session only.",
         "script-unverified-language-confirm": "Complete content safety analysis is not available for this script language, so human confirmation is required.",
+        "sandboxed-shell-allow": "Running shell command inside a network-isolated sandbox.",
+        "sandboxed-script-allow": "Running script inside a network-isolated sandbox.",
         "shell-precheck-auto-allow": "Shell precheck determined that confirmation can be skipped (trusted or safe command).",
         "path-sensitive-read-confirm": "Reading a sensitive location requires human confirmation.",
         "path-system-dir-ask": "Reading a system directory requires human confirmation.",

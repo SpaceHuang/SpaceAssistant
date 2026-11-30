@@ -294,6 +294,8 @@ export function createRegisteredAgentTurnTools(input: {
       const record = prepared.get(keyFor(call))
       if (!record || !sameCall(record.call, call) || !sameBinding(record.binding, binding)) return false
       if (isRevoked(call)) return false
+      const permitsHook = (input.permits as { awaitBeforeDispatchClaim?: (binding: PermitBinding) => Promise<void> }).awaitBeforeDispatchClaim
+      if (permitsHook) await permitsHook(binding)
       return await input.resolveAuthorizationVersion(call, { kind: 'recheck' }) === binding.authorizationVersion
     },
     execute: async (call, leaseSignal) => {

@@ -21,9 +21,9 @@ import type {
   WeChatConfig,
   WikiConfig
 } from '../../src/shared/domainTypes'
-import type {
-  AuditSink
-} from './audit'
+import type { AuditSink } from './audit'
+import type { ExecutionSandboxProvider } from '../../src/shared/security/sandboxProvider'
+import { defaultUnsandboxedHostProvider } from '../runtime/unsandboxedHostProvider'
 import type {
   ContentFacts,
   Decision,
@@ -270,6 +270,8 @@ export interface ToolCallGateArgs {
   previouslyConfirmed?: boolean
   /** Allow the Hosted safety adapter to re-run the side-effect-free desktop file fast-track on recheck. */
   evaluateFastTrackOnRecheck?: boolean
+  /** Host-injected execution sandbox provider; toolInput cannot forge this. */
+  sandboxProvider?: ExecutionSandboxProvider
 }
 
 /** Build one invocation-scoped gate request; identity, canonical input and phase cannot drift apart. */
@@ -1271,6 +1273,15 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     facts.signals.push({ kind: 'approval-review-materials', status: complete && reviewMaterials?.complete ? 'complete' : 'incomplete' })
   }
   facts.signals.push({ kind: 'policy-tier', tier: lanePackage })
+  if (args.toolName === 'run_shell' || args.toolName === 'run_script') {
+    const isolation = (args.sandboxProvider ?? defaultUnsandboxedHostProvider).isolation
+    facts.signals.push({
+      kind: 'execution-isolation',
+      mode: isolation.mode,
+      network: isolation.network,
+      providerId: isolation.providerId
+    })
+  }
   facts.factSources = factSources
   facts.factsProviderDeclared = args.factsProvider !== undefined
 

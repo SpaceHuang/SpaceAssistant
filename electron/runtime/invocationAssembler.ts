@@ -28,6 +28,7 @@ import type { SessionStorage } from '../sessionStorage/host/ports'
 import { safeAppendDiagnostic } from '../mcp/mcpDiagnostics'
 import { recordUserAnswerFromDecision } from '../confirmation/decisionCacheWriter'
 import { evaluateToolCallGate } from '../confirmation/toolCallGate'
+import { defaultUnsandboxedHostProvider } from './unsandboxedHostProvider'
 import { buildSnapshotFromDb, getCachedTools, hashMcpServerProfile, sanitizeMcpSnapshotForExecutors, type McpToolSnapshot } from '../mcp/mcpToolRegistry'
 import { resolveRequestLocale } from '../llmSystemPrompt'
 import { resolvePublicMcpReadAuthorization } from '../mcp/publicMcpReadTrust'
@@ -843,6 +844,7 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
       effectiveRules: current.effectiveRules,
       disabledPolicyRuleIds: current.disabledRuleIds,
       lanePackage: current.lanePackage,
+      sandboxProvider: defaultUnsandboxedHostProvider,
       policyOrigins: current.policyOrigins,
       decisionCache: policy.decisionCache as import('../confirmation/toolCallGate').GateDecisionCache,
       shellPrecheck: policy.shellPrecheck,
@@ -1006,6 +1008,7 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
         ...(materials.remoteContext ? { remoteContext: materials.remoteContext } : {}),
         policyRevision: authorizationVersion,
         shellOutputMode: resolveEffectiveShellOutputMode(materials.shellConfig ?? undefined, undefined, materials.remoteContext?.source),
+        sandboxProvider: defaultUnsandboxedHostProvider,
         ...(db ? { appDatabase: db } : {}),
         ...(sessionStorage ? { sessionQueries: sessionStorage.queries, ensureChatBodyV1: sessionStorage.ensureChatBodyV1 } : {}),
         ...(materials.runtimeTriggers ? { runtimeTriggers: materials.runtimeTriggers } : {}),

@@ -813,7 +813,7 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
 
   it('reuses the committed proposal stepId for tool result projections on initialResponse handoff', async () => {
     const deps = baseDependencies()
-    const runtime = createAgentRuntime({ safetyPermits: deps.permits, executionAdmission: deps.admission, modelProviders: deps.providerRegistry })
+    const runtime = createAgentRuntime({ safetyPermits: deps.permits, modelProviders: deps.providerRegistry })
     setDefaultAgentRuntime(runtime)
     const toolCall = { id: 'legacy-tool-call', name: 'lookup', input: { query: 'plan' } }
     const assistantMessage = { role: 'assistant' as const, content: [], toolCalls: [toolCall] }

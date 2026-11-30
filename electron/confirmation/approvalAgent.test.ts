@@ -1,3 +1,4 @@
+import type { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 /**
  * P2-2 审批执行链：复用管家模式（createSession internal/hidden → resolveTrustedTurnExecutionConfig
  * → runToolChatSession），Profile 有界（轮数 ≤3、超时 30s），输出两态裁决，失败一律 deny。
@@ -59,6 +60,8 @@ import { clearChatCancel, registerChatCancel } from '../chatCancelRegistry'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import * as toolCallGateModule from './toolCallGate'
+const realEvaluateToolCallGate = toolCallGateModule.evaluateToolCallGate
 
 function clue(overrides: Partial<ApprovalCluePack> = {}): ApprovalCluePack {
   return {
@@ -717,23 +720,16 @@ describe('runApprovalAgent（P2-2 审批执行链）', () => {
     setDefaultAgentRuntime(runtime)
     let providerCalls = 0
     let hostedHistory: { read(id: string): Promise<{ events: Array<{ kind: string; payload: unknown }> }> } | undefined
-    const originalAdmission = runtime.executionAdmission
-    const originalRead = readFileExecutor.execute
+        const originalRead = readFileExecutor.execute
     const executor = vi.spyOn(readFileExecutor, 'execute')
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
     let claimObservationTimer: ReturnType<typeof setTimeout> | undefined
-    runtime.executionAdmission = {
-      markPermitConsumed: (...call) => originalAdmission.markPermitConsumed(...call),
-      beginDispatch: async (...call) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...call)
-      },
-      invalidate: (...call) => originalAdmission.invalidate(...call),
-      settle: (...call) => originalAdmission.settle(...call)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
     mockRunToolChatSession.mockImplementation(async (agentInvocation: never, ports: never, runOptions: never) => {
       const invocationRecord = agentInvocation as unknown as { profile: { providerRouteId?: string }; trace: { requestId: string; turnId: string; windowId?: string } }
@@ -869,7 +865,7 @@ describe('runApprovalAgent（P2-2 审批执行链）', () => {
         toolCallId: `approval-read-after-claim-${termination}`, executionOutcome: 'unknown-after-dispatch', invocationDisposition: termination === 'cancel' ? 'cancelled' : 'authorization-invalidated'
       }) }))
       expect(history.events.filter((event) => ['invocation-completed', 'invocation-failed', 'invocation-interrupted'].includes(event.kind))).toHaveLength(1)
-      expect((runtime.executionAdmission as unknown as { activeLeaseCount(requestId: string): number }).activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
     } finally {
       executor.mockRestore()
       if (termination === 'revoke') runtime.toolRevocations.revokeToolForLane('automation', 'read_file')

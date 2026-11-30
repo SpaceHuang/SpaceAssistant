@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import { spawn, type ChildProcess } from 'child_process'
+import { defaultUnsandboxedHostProvider } from '../runtime/unsandboxedHostProvider'
 import { Worker } from 'node:worker_threads'
 import { app } from 'electron'
 import fs from 'fs/promises'
@@ -2387,13 +2388,15 @@ export const runScriptExecutor: ToolExecutor = {
     scriptBaseLog.envEntriesSha256 = envSnapshot.entriesSha256
     logAgentEvent('info', 'script.exec.start', scriptBaseLog)
     return await new Promise((resolve) => {
-      const proc = spawn(command, commandArgs, {
+      const proc = (ctx.sandboxProvider ?? defaultUnsandboxedHostProvider).exec({
+        command,
+        args: commandArgs,
         cwd: ctx.workDir,
         env,
         windowsHide: true,
         shell: false,
         detached: process.platform === 'darwin'
-      })
+      }) as ChildProcess
       const managedProcess: ManagedProcessHandle = beginManagedProcess({ sessionId: ctx.sessionId, toolName: 'run_script' })
       logAgentEvent('info', 'script.exec.spawned', { ...scriptBaseLog, pid: proc.pid ?? null })
       const supervisor = new ProcessSupervisor(proc, processTreeKiller)
@@ -2513,7 +2516,7 @@ export function createBuiltinToolRegistry(): TypedToolRegistry {
       name: executor.name,
       parseInput: (raw) => raw as Record<string, unknown>,
       ...(executor.resourceKeys ? { resourceKeys: (i: Record<string, unknown>, c?: { workDir: string; sessionId: string }) => (c ? executor.resourceKeys!(i, c) : undefined) } : {}),
-      execute: (input, ctx) => executor.execute(input, ctx.runtimeContext as ToolExecutionContext)
+      execute: (input, ctx) => executor.execute(input, { ...(ctx.runtimeContext as ToolExecutionContext), signal: ctx.signal })
     }))
   }
   registry.register(createSwitchWorkDirRegisteredTool(switchWorkDirExecutor))

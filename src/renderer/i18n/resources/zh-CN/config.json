@@ -914,6 +914,8 @@
         "script-declared-path-scope-allow-desktop": "脚本声明仅读取工作目录，且与安全分析结果一致（启用设置后免确认）",
         "script-unmodeled-path-ask": "脚本包含未建模调用；可选择仅在本会话信任同一脚本",
         "script-unverified-language-confirm": "该脚本语言尚未接入完整内容安全分析，需真人确认",
+        "sandboxed-shell-allow": "已在无网络沙箱隔离环境中执行 Shell 命令",
+        "sandboxed-script-allow": "已在无网络沙箱隔离环境中执行脚本",
         "shell-precheck-auto-allow": "Shell 预检判断为可跳过确认（可信命令或安全命令）",
         "path-sensitive-read-confirm": "读取敏感位置需真人确认",
         "path-system-dir-ask": "读取系统目录需真人确认",

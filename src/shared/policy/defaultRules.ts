@@ -315,9 +315,33 @@ export const DEFAULT_POLICY_RULES: PolicyRule[] = [
   // （迁移/记N 写入的 decision_cache 条目），两路语义一致（缓存键仅在无风险提示时派生）。
   // 评审 B2：auto-evaluator 必须带 lane 限定——automation 的 run_shell 即使命中预检信任命令也落 confirm。
   {
+    id: 'sandboxed-shell-allow',
+    when: 'invocation',
+    match: {
+      lane: ['desktop'],
+      toolName: 'run_shell',
+      signals: ['execution-isolation:sandboxed', 'execution-isolation-network:none'],
+      excludeSignals: ['path-target:sensitive-file', 'path-target:system-dir']
+    },
+    action: 'allow',
+    reason: '已在无网络沙箱隔离环境中执行 Shell 命令'
+  },
+  {
+    id: 'sandboxed-script-allow',
+    when: 'invocation',
+    match: {
+      lane: ['desktop'],
+      toolName: 'run_script',
+      signals: ['execution-isolation:sandboxed', 'execution-isolation-network:none'],
+      excludeSignals: ['path-target:sensitive-file', 'path-target:system-dir', 'script-oversize-for-auto-review']
+    },
+    action: 'allow',
+    reason: '已在无网络沙箱隔离环境中执行脚本'
+  },
+  {
     id: 'shell-precheck-auto-allow',
     when: 'invocation',
-    match: { lane: ['desktop'], toolName: 'run_shell' },
+    match: { lane: ['desktop'], toolName: 'run_shell', excludeSignals: ['execution-isolation-network:none'] },
     action: 'auto-evaluator',
     reason: 'shell 预检判定可跳过确认（信任命令或安全命令）'
   },
@@ -366,7 +390,7 @@ export const DEFAULT_POLICY_RULES: PolicyRule[] = [
   {
     id: 'script-review',
     when: 'invocation',
-    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script' },
+    match: { lane: ['desktop', 'wechat', 'feishu'], toolName: 'run_script', excludeSignals: ['execution-isolation-network:none'] },
     denyClass: 'insufficient-info',
     action: 'ask',
     reason: '未沙箱化脚本执行需审阅完整源码后放行'

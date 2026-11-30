@@ -84,6 +84,11 @@ export function signalTokenSet(facts: ContentFacts): Set<string> {
       case 'policy-tier':
         tokens.add(`policy-tier:${signal.tier}`)
         break
+      case 'execution-isolation':
+        tokens.add(signal.kind)
+        tokens.add(`execution-isolation:${signal.mode}`)
+        tokens.add(`execution-isolation-network:${signal.network}`)
+        break
       case 'outbound-content':
         tokens.add(`outbound-inspection:${signal.inspectionCoverage}`)
         if (signal.inspectionCoverage !== 'complete') tokens.add('outbound-inspection-incomplete')

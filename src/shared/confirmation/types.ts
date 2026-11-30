@@ -234,6 +234,7 @@ export type FactSignal =
   /** Host-extracted grep arguments included in the security review evidence. */
   | { kind: 'grep-invocation'; path: string; pattern: string; glob?: string; outputMode?: string; ignoreCase?: boolean; includeIgnored?: boolean; multiline?: boolean; context?: number; headLimit?: number; timeoutSeconds?: number }
   | { kind: 'policy-tier'; tier: 'loose' | 'standard' | 'strict' | 'custom' }
+  | { kind: 'execution-isolation'; mode: 'unsandboxed' | 'sandboxed'; network: 'inherit' | 'none'; providerId?: string }
   | { kind: 'outbound-content'; inspectionCoverage: 'complete' | 'partial' | 'unavailable'; evidenceKinds: readonly string[] }
   | { kind: 'network-egress'; domains: string[] }
   /** Network-capable script syntax; policy owns its disposition by lane. */
