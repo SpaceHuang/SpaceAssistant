@@ -54,9 +54,9 @@ export function ScriptConfirmCard({ record, onConfirm, reasonLabel }: Props) {
   const visibleFindings = findingsExpanded ? findings : findings.slice(0, 3)
   const hiddenFindingCount = Math.max(0, findings.length - 3)
   const executionIsolation =
-    record.input.executionIsolation === 'sandboxed' || record.input.executionIsolation === 'unsandboxed'
-      ? record.input.executionIsolation
-      : undefined
+    record.executionIsolation === 'sandboxed' || record.executionIsolation === 'unsandboxed'
+      ? record.executionIsolation
+      : 'unsandboxed'
   const isolationBadge =
     executionIsolation === 'sandboxed'
       ? t('confirm.isolation.sandboxed')
@@ -76,39 +76,6 @@ export function ScriptConfirmCard({ record, onConfirm, reasonLabel }: Props) {
       >
         <div className="write-confirm-card__subject script-confirm-card__subject">
           {pathHint ? <p className="write-confirm-card__subject-note script-confirm-card__path-hint">{pathHint}</p> : null}
-          {findings.length > 0 ? (
-            <section className="script-confirm-card__findings" role="region" aria-labelledby={`${findingsListId}-title`}>
-              <h3 className="script-confirm-card__findings-title" id={`${findingsListId}-title`}>
-                {t('confirm.script.findings.title')}
-              </h3>
-              <ol className="script-confirm-card__findings-list" id={findingsListId}>
-                {visibleFindings.map((finding, index) => {
-                  const snippetCharacters = Array.from(finding.snippet)
-                  const snippetTruncated = snippetCharacters.length > MAX_FINDING_SNIPPET_DISPLAY_CHARS
-                  const snippet = snippetCharacters.slice(0, MAX_FINDING_SNIPPET_DISPLAY_CHARS).join('')
-                  return (
-                    <li className="script-confirm-card__finding" key={`${finding.pattern}:${finding.range.startLine}:${finding.range.startCol}:${index}`}>
-                      <span className="script-confirm-card__finding-location">{t('confirm.script.findings.location', { line: finding.range.startLine })}</span>
-                      <code className="script-confirm-card__finding-snippet">{snippet}{snippetTruncated ? '…' : null}</code>
-                      <span className="script-confirm-card__finding-class">{t(FINDING_CLASS_KEYS[finding.class])}</span>
-                      <span className="script-confirm-card__finding-evidence">{t(FINDING_EVIDENCE_KEYS[finding.evidence.kind])}</span>
-                    </li>
-                  )
-                })}
-              </ol>
-              {hiddenFindingCount > 0 ? (
-                <button
-                  aria-controls={findingsListId}
-                  aria-expanded={findingsExpanded}
-                  className="script-confirm-card__findings-toggle"
-                  onClick={() => setFindingsExpanded((expanded) => !expanded)}
-                  type="button"
-                >
-                  {findingsExpanded ? t('confirm.script.findings.collapse') : t('confirm.script.findings.expand', { count: hiddenFindingCount })}
-                </button>
-              ) : null}
-            </section>
-          ) : null}
           <div className="write-confirm-card__subject-value write-confirm-card__subject-value--code write-confirm-card__command--code">
             <ScriptCodePreview code={code} />
           </div>

@@ -333,6 +333,28 @@ async function resolveReadTargetWithBoundary(
       if (!resolution.mounted) return { ok: false, caseId: 'wiki-mount-consistency-mismatch', failureClass: 'mechanism' }
     }
     const kind = scope.targetKind === 'directory' ? 'directory' : scope.targetKind === 'missing' ? 'missing' : 'file'
+    if (kind !== 'missing') {
+      try {
+        const realTarget = await fs.realpath(scope.normalizedPath)
+        const relToWorkDir = path.relative(path.resolve(ctx.workDir), path.resolve(scope.normalizedPath))
+        const baseToCheck = scope.scopeBase ?? (!relToWorkDir.startsWith('..') && !path.isAbsolute(relToWorkDir) ? ctx.workDir : path.dirname(scope.normalizedPath))
+        const realBase = await fs.realpath(baseToCheck)
+        const rel = path.relative(realBase, realTarget)
+        if (rel.startsWith('..') || path.isAbsolute(rel)) {
+          return { ok: false, caseId: 'read-path-boundary-rejected', failureClass: 'environment' }
+        }
+        return {
+          ok: true,
+          path: realTarget,
+          targetKind: kind,
+          ...(scope.vocabularyPath ? { vocabularyPath: scope.vocabularyPath } : {}),
+          ...(scope.scopeBase ? { scopeBase: scope.scopeBase } : {})
+        }
+      } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+        if (code !== 'ENOENT') return { ok: false, caseId: 'read-path-boundary-rejected', failureClass: 'environment' }
+      }
+    }
     return {
       ok: true,
       path: scope.normalizedPath,

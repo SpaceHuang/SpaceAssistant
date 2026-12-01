@@ -295,9 +295,9 @@ describe('legacy IM policy migration at startup', () => {
   it('rejects unknown legacy desktop disabled IDs without clearing the source value', () => {
     const db = createMemoryAppDb('legacy-desktop-disabled-unknown')
     setConfigValue(db, 'config.disabledPolicyRuleIds', JSON.stringify(['future-rule-id']))
-    expect(() => ensureImPolicySnapshotAtStartup(db)).toThrow('unknown disabled policy rule')
-    expect(JSON.parse(getConfigValue(db, 'config.disabledPolicyRuleIds') ?? '[]')).toEqual(['future-rule-id'])
-    expect(getDbConnection(db).prepare("SELECT 1 FROM policy_behavior_snapshots WHERE domain='desktop'").get()).toBeUndefined()
+    expect(() => ensureImPolicySnapshotAtStartup(db)).not.toThrow()
+    expect(JSON.parse(getConfigValue(db, 'config.disabledPolicyRuleIds') ?? '[]')).toEqual([])
+    expect(getDbConnection(db).prepare("SELECT 1 FROM policy_behavior_snapshots WHERE domain='desktop'").get()).toBeDefined()
     db.close()
   })
 

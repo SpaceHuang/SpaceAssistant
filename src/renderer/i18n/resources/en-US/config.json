@@ -916,6 +916,8 @@
         "script-unverified-language-confirm": "Complete content safety analysis is not available for this script language, so human confirmation is required.",
         "sandboxed-shell-allow": "Running shell command inside a network-isolated sandbox.",
         "sandboxed-script-allow": "Running script inside a network-isolated sandbox.",
+        "script-review": "Script execution requires confirmation or approval.",
+        "script-oversize-human-confirm": "Script source exceeds the auto-approval size limit and requires human confirmation.",
         "shell-precheck-auto-allow": "Shell precheck determined that confirmation can be skipped (trusted or safe command).",
         "path-sensitive-read-confirm": "Reading a sensitive location requires human confirmation.",
         "path-system-dir-ask": "Reading a system directory requires human confirmation.",

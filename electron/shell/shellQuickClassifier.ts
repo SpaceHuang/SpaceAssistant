@@ -1,7 +1,7 @@
 const READ_ONLY_VERBS = new Set([
   'ls', 'dir', 'pwd', 'whoami', 'which', 'where', 'cat', 'head', 'tail', 'wc',
   'grep', 'rg', 'echo', 'printf', 'file', 'stat', 'du', 'df', 'date', 'tree',
-  'uniq', 'comm', 'diff', 'get-childitem', 'gci', 'get-content', 'gc', 'get-location', 'gl'
+  'comm', 'diff', 'get-childitem', 'gci', 'get-content', 'gc', 'get-location', 'gl'
 ])
 const GIT_READ_SUBCMDS = new Set(['diff', 'show', 'branch', 'rev-parse', 'ls-files'])
 const GIT_SAFE_STATUS_LOG_FLAGS = new Set(['--short', '--oneline', '--decorate', '--no-color'])
@@ -60,15 +60,20 @@ export function commandHasShellMetasyntax(command: string): boolean {
   let quote: '"' | "'" | null = null
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!
-    if (quote === "'") { if (ch === "'") quote = null; continue }
+    if (quote === "'") {
+      if (ch === '\\' && command[i + 1] === "'") return true
+      if (ch === "'") quote = null
+      continue
+    }
     if (quote === '"') {
-      if (ch === '\\' && i + 1 < command.length && ['"', '\\', '$', '`'].includes(command[i + 1]!)) { i++; continue }
+      if (ch === '\\' && i + 1 < command.length && ['"', '\\', '$', '`'].includes(command[i + 1]!)) return true
       if (ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) return true
       if (ch === '`' || ch === '*' || ch === '?') return true
       if (ch === '"') quote = null
       continue
     }
     if (ch === '"' || ch === "'") { quote = ch; continue }
+    if (ch === '\\' && i + 1 < command.length && [' ', '\t', '"', "'", '$', '`', ';', '|', '&', '>', '<', '(', ')'].includes(command[i + 1]!)) return true
     if (ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{' || /[A-Za-z_]/.test(command[i + 1] ?? ''))) return true
     if (UNQUOTED_META.has(ch)) return true
   }
@@ -101,8 +106,18 @@ export function extractShellPathTokens(command: string): string[] {
   for (const token of tokens.slice(1)) {
     const cleaned = token.replace(/^[<>]+/, '').replace(/^['"]|['"]$/g, '')
     if (!cleaned || ['>', '>>', '<', '2>', '&>', '|', '&&', '||', ';'].includes(cleaned)) continue
-    if (cleaned.startsWith('-') && !cleaned.includes('=')) continue
-    const val = cleaned.startsWith('-') && cleaned.includes('=') ? cleaned.slice(cleaned.indexOf('=') + 1) : cleaned
+    if (cleaned.startsWith('-')) {
+      const eqIdx = cleaned.indexOf('=')
+      const colonIdx = cleaned.indexOf(':')
+      let val: string | undefined
+      if (eqIdx > 0) val = cleaned.slice(eqIdx + 1)
+      else if (colonIdx > 1) val = cleaned.slice(colonIdx + 1)
+      else if (/^-[A-Za-z](?:[\\/~]|\.\.?[\\/])/.test(cleaned)) val = cleaned.slice(2)
+      if (!val) continue
+      if (/[\\/:~]/.test(val) || val === '.' || val === '..' || val.startsWith('.env') || /\.[A-Za-z0-9]{1,8}$/.test(val)) paths.add(val)
+      continue
+    }
+    const val = cleaned
     if (/[\\/:~]/.test(val) || val === '.' || val === '..' || val.startsWith('.env') || /\.[A-Za-z0-9]{1,8}$/.test(val)) paths.add(val)
   }
   return [...paths]
@@ -139,15 +154,33 @@ export function classifyShellCommand(command: string, platform: string = process
   }
   const verb = parsed.argv[0]!.toLowerCase().split(/[\\/]/).pop() ?? ''
   const args = parsed.argv.slice(1)
+  if (args.some((a) => a.startsWith('-') && a.includes('\\'))) {
+    return { disposition: 'requires-review', commandEffect: 'unknown', hasMetasyntax: false, persistable: parsed.persistable, argv: parsed.argv, outsideWorkDirRisk: false }
+  }
   if (verb === 'git') {
-    const unsafeFlag = args.some((a) => a === '-c' || a.startsWith('-c') || a === '--config-env' || a.startsWith('--config-env=') || a === '-o' || a === '--output' || a.startsWith('--output='))
+    const unsafeFlag = args.some((a) =>
+      a === '-c' || a.startsWith('-c') || a === '--config-env' || a.startsWith('--config-env=')
+      || a === '-o' || a === '--output' || a.startsWith('--output=')
+      || a === '--exec-path' || a.startsWith('--exec-path=') || a === '--ext-diff'
+      || a === '--git-dir' || a.startsWith('--git-dir=') || a === '--work-tree' || a.startsWith('--work-tree='))
     const subIdx = args.findIndex((a) => !a.startsWith('-'))
     const sub = subIdx >= 0 ? args[subIdx]!.toLowerCase() : ''
     if (!unsafeFlag && (sub === 'status' || sub === 'log') && args.filter((_, i) => i !== subIdx).every((a) => GIT_SAFE_STATUS_LOG_FLAGS.has(a))) {
       return { disposition: 'requires-review', commandEffect: 'unknown', hasMetasyntax: false, persistable: parsed.persistable, argv: parsed.argv, isGitStatusOrLogRead: sub === 'status' ? 'git-status' : 'git-log', outsideWorkDirRisk: false }
     }
+    if (sub === 'branch') {
+      const branchArgs = args.filter((_, i) => i !== subIdx)
+      const safeBranch = !unsafeFlag && branchArgs.every((a) => ['--list', '-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '--show-current', '--merged', '--no-merged'].includes(a))
+      return { disposition: safeBranch ? 'read-only' : 'requires-review', commandEffect: safeBranch ? 'read-only' : 'unknown', hasMetasyntax: false, persistable: parsed.persistable, argv: parsed.argv, outsideWorkDirRisk: false }
+    }
     const readGit = !unsafeFlag && GIT_READ_SUBCMDS.has(sub)
     return { disposition: readGit ? 'read-only' : 'requires-review', commandEffect: readGit ? 'read-only' : 'unknown', hasMetasyntax: false, persistable: parsed.persistable, argv: parsed.argv, outsideWorkDirRisk: false }
+  }
+  if ((verb === 'rg' || verb === 'grep') && args.some((a) => a === '--pre' || a.startsWith('--pre=') || a === '--pre-glob' || a.startsWith('--pre-glob='))) {
+    return { disposition: 'requires-review', commandEffect: 'unknown', hasMetasyntax: false, persistable: parsed.persistable, argv: parsed.argv, outsideWorkDirRisk: false }
+  }
+  if (verb === 'tree' && args.some((a) => a === '-o' || a.startsWith('-o') || a === '--output' || a.startsWith('--output='))) {
+    return { disposition: 'requires-review', commandEffect: 'unknown', hasMetasyntax: false, persistable: parsed.persistable, argv: parsed.argv, outsideWorkDirRisk: false }
   }
   const isReadOnly = READ_ONLY_VERBS.has(verb)
   return { disposition: isReadOnly ? 'read-only' : 'requires-review', commandEffect: isReadOnly ? 'read-only' : 'unknown', hasMetasyntax: false, persistable: parsed.persistable, argv: parsed.argv, outsideWorkDirRisk: false }

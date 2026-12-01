@@ -15,7 +15,9 @@ export function normalizeRelPathInput(relativePath: string): string {
 /** 防止路径穿越：resolved 必须落在 basePath 之下（含 Windows 大小写/分隔符） */
 export function resolveSafePath(basePath: string, relativePath: string): string {
   const base = path.resolve(basePath)
-  const resolved = path.resolve(base, normalizeRelPathInput(relativePath))
+  const resolved = path.isAbsolute(relativePath) || isWindowsAbsolute(relativePath)
+    ? path.resolve(relativePath)
+    : path.resolve(base, normalizeRelPathInput(relativePath))
   const rel = path.relative(base, resolved)
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
     throw new Error('路径超出工作目录范围')
@@ -368,9 +370,11 @@ export function isProtectedShellPath(
   resolvedPath: string,
   userDataDir?: string,
   customSensitivePrefixes?: string[],
-  platform: ShellPathPlatform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'posix'
+  platform: ShellPathPlatform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'posix',
+  _homeDir?: string
 ): boolean {
-  return isSensitivePath(resolvedPath, userDataDir, customSensitivePrefixes, platform)
+  const posixUserSecret = platform !== 'win32' && /^\/(?:home|Users)\/[^/]+\/\.(?:ssh|aws|gnupg|kube|docker|npmrc|pypirc|git-credentials|netrc)(?:\/|$)/.test(resolvedPath.replace(/\\/g, '/'))
+  return isSensitivePath(resolvedPath, userDataDir, customSensitivePrefixes, platform) || isSystemDirectory(resolvedPath) || posixUserSecret
 }
 
 function isWindowsAbsolute(value: string): boolean {

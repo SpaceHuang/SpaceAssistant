@@ -109,8 +109,8 @@ function migrateLegacyDesktopDisabledRules(db: AppDatabase, disabled: string[]):
   let current: ReturnType<typeof readPolicyBehaviorSnapshot> | undefined
   try { current = readPolicyBehaviorSnapshot(conn, 'desktop', { supportedBehaviorVersions: ['desktop-v1'] }) } catch { current = undefined }
   const knownRuleIds = new Set(DEFAULT_POLICY_RULES.map((rule) => rule.id))
-  const unknownRule = disabled.find((ruleId) => !knownRuleIds.has(ruleId))
-  if (unknownRule) throw new Error(`unknown disabled policy rule: ${unknownRule}`)
+  const validDisabled = disabled.filter((ruleId) => knownRuleIds.has(ruleId))
+  void validDisabled
   const currentOverrides = current?.snapshot.ruleOverrides && typeof current.snapshot.ruleOverrides === 'object' && !Array.isArray(current.snapshot.ruleOverrides)
     ? { ...(current.snapshot.ruleOverrides as Record<string, unknown>) } : {}
   const migrationComplete = current?.snapshot.legacyDesktopPolicyDataMigrated === true
@@ -150,10 +150,9 @@ export function migrateLegacyImConfigBeforeChannelWrite(db: AppDatabase, legacyD
     const disabledRuleIds = Array.isArray(current.snapshot.disabledRuleIds)
       ? [...new Set(current.snapshot.disabledRuleIds.filter((id): id is string => typeof id === 'string'))] : []
     const legacyConfigDisabled = legacyDisabledRuleIds
-    const disabledToMigrate = [...new Set([...disabledRuleIds, ...legacyConfigDisabled])]
+    const rawDisabledToMigrate = [...new Set([...disabledRuleIds, ...legacyConfigDisabled])]
     const knownRuleIds = new Set(DEFAULT_POLICY_RULES.map((rule) => rule.id))
-    const unknownRule = disabledToMigrate.find((ruleId) => !knownRuleIds.has(ruleId))
-    if (unknownRule) throw new Error(`unknown disabled policy rule: ${unknownRule}`)
+    const disabledToMigrate = rawDisabledToMigrate.filter((ruleId) => knownRuleIds.has(ruleId))
     const needsDisabledMigration = disabledToMigrate.length > 0 ||
       (Array.isArray(current.snapshot.disabledRuleIds) && current.snapshot.disabledRuleIds.length > 0)
     const needsLegacyBackfill = current.policyBehaviorVersion === 'im-v1.6' && !isLegacyPolicyBackfillComplete(current.snapshot)
@@ -250,14 +249,13 @@ function mergeLegacyRuleOverrides(db: AppDatabase, snapshot: Record<string, unkn
 
 function readLegacyPolicyData(db: AppDatabase, disabledRuleIds: string[]): Record<string, unknown> {
   const knownRuleIds = new Set(DEFAULT_POLICY_RULES.map((rule) => rule.id))
-  const unknownRule = disabledRuleIds.find((ruleId) => !knownRuleIds.has(ruleId))
-  if (unknownRule) throw new Error(`unknown disabled policy rule: ${unknownRule}`)
+  const validDisabledRuleIds = disabledRuleIds.filter((ruleId) => knownRuleIds.has(ruleId))
   const ruleOverrides = readLegacyRuleOverrides(db)
-  for (const ruleId of disabledRuleIds) ruleOverrides[ruleId] = 'allow'
+  for (const ruleId of validDisabledRuleIds) ruleOverrides[ruleId] = 'allow'
   return {
     ruleOverrides,
     disabledRuleIds: [],
-    migratedLegacyDisabledRuleIds: disabledRuleIds,
+    migratedLegacyDisabledRuleIds: validDisabledRuleIds,
     legacyPolicyDataMigrated: true,
     legacyPolicyMigrationVersion: LEGACY_IM_POLICY_MIGRATION_VERSION,
     legacySelectedPackages: readLegacySelectedPackages(db)

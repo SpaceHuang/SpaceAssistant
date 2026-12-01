@@ -221,11 +221,15 @@ function commitImPolicySnapshotInternal(db: DatabaseSync, input: CommitImPolicyS
     db.prepare("UPDATE policy_authorizations SET status='revoked' WHERE domain='im' AND status='active'").run()
     let invalidatedTodos: Array<{ todo_id: string }> = []
     if (tableExists(db, 'deferred_resume_requests') && tableExists(db, 'deferred_todos')) {
+      invalidatedTodos = db.prepare("SELECT todo_id FROM deferred_todos WHERE channel IN ('wechat','feishu') AND state='pending' ORDER BY todo_id").all() as Array<{ todo_id: string }>
       db.prepare(`UPDATE deferred_resume_requests SET state='invalidated',updated_at=? WHERE state='pending' AND todo_id IN (
         SELECT t.todo_id FROM deferred_todos t WHERE t.channel IN ('wechat','feishu') AND t.state='pending'
       )`).run(input.updatedAt)
       db.prepare("UPDATE deferred_todos SET state='invalidated',updated_at=? WHERE channel IN ('wechat','feishu') AND state='pending'").run(input.updatedAt)
-      invalidatedTodos = db.prepare("SELECT todo_id FROM deferred_todos WHERE channel IN ('wechat','feishu') AND state='invalidated' ORDER BY todo_id").all() as Array<{ todo_id: string }>
+      if (invalidatedTodos.length > 0 && tableExists(db, 'remote_track_children')) {
+        const updateChild = db.prepare("UPDATE remote_track_children SET state='invalidated',updated_at=? WHERE child_kind='async-todo' AND child_id=?")
+        for (const { todo_id } of invalidatedTodos) updateChild.run(input.updatedAt, todo_id)
+      }
     }
     input.beforeAudit?.()
     db.prepare('INSERT INTO policy_audit_events(event_id,domain,event_json) VALUES(?,?,?)')

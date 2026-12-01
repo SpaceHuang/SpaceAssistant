@@ -49,9 +49,9 @@ export function ShellConfirmCard({ record, workDir, onConfirm }: Props) {
         : t('confirm.shell.executeTitle')
   const memoryTierOptions = (record.memoryTiers ?? []).map((mt, i) => ({ label: mt.label, tier: i + 1 }))
   const executionIsolation =
-    record.input.executionIsolation === 'sandboxed' || record.input.executionIsolation === 'unsandboxed'
-      ? record.input.executionIsolation
-      : undefined
+    record.executionIsolation === 'sandboxed' || record.executionIsolation === 'unsandboxed'
+      ? record.executionIsolation
+      : 'unsandboxed'
   const isolationBadge =
     executionIsolation === 'sandboxed'
       ? t('confirm.isolation.sandboxed')

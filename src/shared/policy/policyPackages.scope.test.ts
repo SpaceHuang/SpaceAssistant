@@ -78,7 +78,8 @@ describe('S1 desktop 范围档', () => {
     const outById = byId(out)
     const strictTargets = [
       'shell-precheck-auto-allow',
-      'script-clean-allow-desktop',
+      'sandboxed-shell-allow',
+      'sandboxed-script-allow',
       'browser-act-allow-unconfigured',
       'lark-read-allow',
       'toolkit-read-allow',
@@ -98,7 +99,7 @@ describe('S1 desktop 范围档', () => {
   it('strict：清单外的 ask 条目原样（范围档不整体变换宽严）', () => {
     const out = resolvePolicyRules({ lane: 'desktop', packages: { desktop: 'strict' }, rules: DEFAULT_POLICY_RULES })
     const outById = byId(out)
-    for (const id of ['script-network-ask-desktop', 'browser-act-danger-ask', 'lark-write-ask', 'mcp-tool-ask']) {
+    for (const id of ['script-review', 'browser-act-danger-ask', 'lark-write-ask', 'mcp-tool-ask']) {
       expect(outById.get(id), `${id} 原样`).toBe(DEFAULT_POLICY_RULES.find((r) => r.id === id))
     }
   })
@@ -116,7 +117,7 @@ describe('S1 desktop 范围档', () => {
   it('loose：清单外高危域不随档位放行（范围不调宽严）', () => {
     const out = resolvePolicyRules({ lane: 'desktop', packages: { desktop: 'loose' }, rules: DEFAULT_POLICY_RULES })
     const outById = byId(out)
-    for (const id of ['script-network-ask-desktop', 'browser-act-danger-ask', 'browser-act-ask-desktop', 'lark-write-ask']) {
+    for (const id of ['script-review', 'browser-act-danger-ask', 'browser-act-ask-desktop', 'lark-write-ask']) {
       expect(outById.get(id)?.action, `${id} 保持 ask`).toBe('ask')
     }
     // 自动审批器与 locked 条目不在 loose 范围清单内，原样保留
@@ -190,7 +191,7 @@ describe('S1 判定集合（diff 留档：strict 与原宽严档等价；loose �
       deps()
     )
     expect(d.type).toBe('require-confirm')
-    expect(d.type === 'require-confirm' && d.ruleId).toBe('scope-strict-script-clean-allow-desktop')
+    expect(d.type === 'require-confirm' && d.ruleId).toBe('script-review')
   })
 
   it('desktop strict：MCP 只读注解调用需确认（scope-strict 取代 mcp-readonly-allow）', () => {
@@ -222,16 +223,11 @@ describe('S1 判定集合（diff 留档：strict 与原宽严档等价；loose �
       deps()
     )
     expect(script.type).toBe('require-confirm')
-    expect(script.type === 'require-confirm' && script.ruleId).toBe('script-network-ask-desktop')
+    expect(script.type === 'require-confirm' && script.ruleId).toBe('script-review')
   })
 
-  it('desktop standard：clean 脚本仍自动放行（standard 行为不变）', () => {
-    const d = decide(
-      mkFacts('run_script', 'execute', [{ kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 }], 'high'),
-      mkContext('desktop'),
-      DEFAULT_POLICY_RULES,
-      deps()
-    )
-    expect(d.type).toBe('auto-allow')
+  it('desktop standard：脚本默认走 script-review（需确认）', () => {
+    const d = decide(mkFacts('run_script', 'execute', [{ kind: 'script-source-size', bytes: 100 }], 'high'), mkContext('desktop'), DEFAULT_POLICY_RULES, deps())
+    expect(d.type).toBe('require-confirm')
   })
 })

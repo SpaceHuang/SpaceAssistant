@@ -468,7 +468,6 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
       }
     }
     if (shellClassification.outsideWorkDirRisk) shellPathSignals.push({ kind: 'path-outside-heuristic', reason: 'command-may-touch-outside-workdir' })
-    shellPathSignals.push({ kind: 'command-effect', effect: shellClassification.commandEffect })
     if (shellClassification.isGitStatusOrLogRead) {
       shellPathSignals.push({ kind: 'im-shell-review-candidate', command: shellClassification.isGitStatusOrLogRead })
     }
@@ -562,7 +561,7 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
   }
 
   const shellZones = shellPathSignals.flatMap((signal) => signal.kind === 'path-target' ? [signal.zone] : [])
-  const shellOutsideReadOnly = lane === 'desktop' && args.toolName === 'run_shell' && shellZones.length > 0 && shellZones.every((zone) => zone === 'outside-workdir') && shellPathSignals.some((signal) => signal.kind === 'command-effect' && signal.effect === 'read-only') && !shellPathProbeFailed && !shellPathSignals.some((signal) => signal.kind === 'path-outside-heuristic' || signal.kind === 'extraction-failed')
+  const shellOutsideReadOnly = lane === 'desktop' && args.toolName === 'run_shell' && shellZones.length > 0 && shellZones.every((zone) => zone === 'outside-workdir') && shellClassification?.commandEffect === 'read-only' && !shellPathProbeFailed && !shellPathSignals.some((signal) => signal.kind === 'path-outside-heuristic' || signal.kind === 'extraction-failed')
   const shellReadOnlyAutoAllow = lane === 'desktop' && args.toolName === 'run_shell' && !args.runShellPrecheck &&
     shellClassification?.disposition === 'read-only' && !shellPathProbeFailed &&
     !shellPathSignals.some((signal) => signal.kind === 'path-target' && (signal.zone === 'sensitive-file' || signal.zone === 'system-dir')) &&

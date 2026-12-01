@@ -126,8 +126,11 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: u
   function transition(todoId: string, from: DeferredTodoStatus, to: DeferredTodoStatus, now: number): boolean {
     const conn = liveConn()
     const linked = conn.prepare('SELECT track_id FROM deferred_todos WHERE todo_id=?').get(todoId) as { track_id: string | null } | undefined
-    const changed = conn.prepare('UPDATE deferred_todos SET state=?,updated_at=? WHERE todo_id=? AND state=?')
-      .run(to, now, todoId, from)
+    const changed = to === 'invalidated'
+      ? conn.prepare('UPDATE deferred_todos SET state=?,policy_behavior_version=NULL,updated_at=? WHERE todo_id=? AND state=?')
+          .run(to, now, todoId, from)
+      : conn.prepare('UPDATE deferred_todos SET state=?,updated_at=? WHERE todo_id=? AND state=?')
+          .run(to, now, todoId, from)
     if (Number(changed.changes) === 1) {
       if (linked?.track_id) {
         conn.prepare(`INSERT INTO remote_track_children(track_id,child_kind,child_id,state,updated_at)
