@@ -228,7 +228,13 @@ function commitImPolicySnapshotInternal(db: DatabaseSync, input: CommitImPolicyS
       db.prepare("UPDATE deferred_todos SET state='invalidated',updated_at=? WHERE channel IN ('wechat','feishu') AND state='pending'").run(input.updatedAt)
       if (invalidatedTodos.length > 0 && tableExists(db, 'remote_track_children')) {
         const updateChild = db.prepare("UPDATE remote_track_children SET state='invalidated',updated_at=? WHERE child_kind='async-todo' AND child_id=?")
-        for (const { todo_id } of invalidatedTodos) updateChild.run(input.updatedAt, todo_id)
+        const bumpTrack = tableExists(db, 'remote_tracks')
+          ? db.prepare("UPDATE remote_tracks SET version=version+1,updated_at=? WHERE track_id IN (SELECT track_id FROM remote_track_children WHERE child_kind='async-todo' AND child_id=?)")
+          : null
+        for (const { todo_id } of invalidatedTodos) {
+          updateChild.run(input.updatedAt, todo_id)
+          bumpTrack?.run(input.updatedAt, todo_id)
+        }
       }
     }
     input.beforeAudit?.()

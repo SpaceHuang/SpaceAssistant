@@ -54,7 +54,7 @@ export function tokenizeShellArgv(command: string): string[] | null {
   return tokens.length > 0 ? tokens : null
 }
 
-export function commandHasShellMetasyntax(command: string): boolean {
+export function commandHasShellMetasyntax(command: string, platform: string = process.platform): boolean {
   if (typeof command !== 'string') return false
   if (/^\s*[A-Za-z_][A-Za-z0-9_]*=/.test(command)) return true
   let quote: '"' | "'" | null = null
@@ -67,13 +67,13 @@ export function commandHasShellMetasyntax(command: string): boolean {
     }
     if (quote === '"') {
       if (ch === '\\' && i + 1 < command.length && ['"', '\\', '$', '`'].includes(command[i + 1]!)) return true
-      if (ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) return true
+      if (ch === '$') return true
       if (ch === '`' || ch === '*' || ch === '?') return true
       if (ch === '"') quote = null
       continue
     }
     if (ch === '"' || ch === "'") { quote = ch; continue }
-    if (ch === '\\' && i + 1 < command.length && [' ', '\t', '"', "'", '$', '`', ';', '|', '&', '>', '<', '(', ')'].includes(command[i + 1]!)) return true
+    if (ch === '\\' && (platform !== 'win32' || (i + 1 < command.length && [' ', '\t', '"', "'", '$', '`', ';', '|', '&', '>', '<', '(', ')'].includes(command[i + 1]!)))) return true
     if (ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{' || /[A-Za-z_]/.test(command[i + 1] ?? ''))) return true
     if (UNQUOTED_META.has(ch)) return true
   }
@@ -85,8 +85,8 @@ export function normalizeShellSignature(command: string): string {
   return tokens ? JSON.stringify(tokens) : command.trim()
 }
 
-export function parseSimpleShellCommand(command: string) {
-  const hasMetasyntax = commandHasShellMetasyntax(command)
+export function parseSimpleShellCommand(command: string, platform: string = process.platform) {
+  const hasMetasyntax = commandHasShellMetasyntax(command, platform)
   const argv = tokenizeShellArgv(command) ?? []
   const persistable = !hasMetasyntax && argv.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0]!)
   return {
@@ -118,7 +118,7 @@ export function extractShellPathTokens(command: string): string[] {
       continue
     }
     const val = cleaned
-    if (/[\\/:~]/.test(val) || val === '.' || val === '..' || val.startsWith('.env') || /\.[A-Za-z0-9]{1,8}$/.test(val)) paths.add(val)
+    paths.add(val)
   }
   return [...paths]
 }
@@ -144,7 +144,7 @@ function checkHardBlocked(command: string, argv: readonly string[], platform: st
 }
 
 export function classifyShellCommand(command: string, platform: string = process.platform): ShellQuickClassification {
-  const parsed = parseSimpleShellCommand(command)
+  const parsed = parseSimpleShellCommand(command, platform)
   const blocked = checkHardBlocked(command, parsed.argv, platform)
   if (blocked) {
     return { disposition: 'hard-blocked', commandEffect: 'unknown', hasMetasyntax: parsed.hasMetasyntax, persistable: false, argv: parsed.argv, outsideWorkDirRisk: true, ...blocked }
@@ -162,6 +162,7 @@ export function classifyShellCommand(command: string, platform: string = process
       a === '-c' || a.startsWith('-c') || a === '--config-env' || a.startsWith('--config-env=')
       || a === '-o' || a === '--output' || a.startsWith('--output=')
       || a === '--exec-path' || a.startsWith('--exec-path=') || a === '--ext-diff'
+      || a === '--textconv' || a.startsWith('--textconv=')
       || a === '--git-dir' || a.startsWith('--git-dir=') || a === '--work-tree' || a.startsWith('--work-tree='))
     const subIdx = args.findIndex((a) => !a.startsWith('-'))
     const sub = subIdx >= 0 ? args[subIdx]!.toLowerCase() : ''

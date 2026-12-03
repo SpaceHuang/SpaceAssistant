@@ -128,10 +128,32 @@ describe('shellQuickClassifier (D-2=甲)', () => {
     expect(parseSimpleShellCommand('FOO=1 cat a.txt').persistable).toBe(false)
   })
 
-  it('extracts literal path tokens including redirect targets for path boundary probing', () => {
+  it('extracts literal path tokens including redirect targets and bare positional args for path boundary probing', () => {
     expect(extractShellPathTokens('cat /etc/passwd')).toContain('/etc/passwd')
     expect(extractShellPathTokens('echo secret > /tmp/.env')).toContain('/tmp/.env')
     expect(extractShellPathTokens('Get-Content -LiteralPath "C:\\Windows\\System32\\drivers\\etc\\hosts"'))
       .toContain('C:\\Windows\\System32\\drivers\\etc\\hosts')
+    expect(extractShellPathTokens('cat ssh_link')).toContain('ssh_link')
+  })
+
+  it('blocks double-quoted variable expansion, POSIX backslash char escapes, and git diff --textconv (RB1/RB2)', () => {
+    for (const cmd of [
+      'cat "$HOME/notes.txt"',
+      'cat "$PWD/../outside.txt"',
+      'Get-Content "$env:USERPROFILE/.ssh/id_rsa"'
+    ]) {
+      const res = classifyShellCommand(cmd, 'linux')
+      expect(res.disposition).toBe('requires-review')
+      expect(res.hasMetasyntax).toBe(true)
+      expect(res.outsideWorkDirRisk).toBe(true)
+    }
+
+    const posixEscaped = classifyShellCommand('cat \\/\\e\\t\\c\\/p\\a\\s\\s\\w\\d', 'linux')
+    expect(posixEscaped.disposition).toBe('requires-review')
+    expect(posixEscaped.hasMetasyntax).toBe(true)
+
+    const gitTextconv = classifyShellCommand('git diff --textconv', 'linux')
+    expect(gitTextconv.disposition).toBe('requires-review')
+    expect(gitTextconv.commandEffect).toBe('unknown')
   })
 })

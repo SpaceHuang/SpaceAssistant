@@ -110,7 +110,6 @@ function migrateLegacyDesktopDisabledRules(db: AppDatabase, disabled: string[]):
   try { current = readPolicyBehaviorSnapshot(conn, 'desktop', { supportedBehaviorVersions: ['desktop-v1'] }) } catch { current = undefined }
   const knownRuleIds = new Set(DEFAULT_POLICY_RULES.map((rule) => rule.id))
   const validDisabled = disabled.filter((ruleId) => knownRuleIds.has(ruleId))
-  void validDisabled
   const currentOverrides = current?.snapshot.ruleOverrides && typeof current.snapshot.ruleOverrides === 'object' && !Array.isArray(current.snapshot.ruleOverrides)
     ? { ...(current.snapshot.ruleOverrides as Record<string, unknown>) } : {}
   const migrationComplete = current?.snapshot.legacyDesktopPolicyDataMigrated === true
@@ -121,15 +120,15 @@ function migrateLegacyDesktopDisabledRules(db: AppDatabase, disabled: string[]):
   const selectedPackage = isPolicyPackage(current?.snapshot.selectedPackage)
     ? current.snapshot.selectedPackage : readPolicyPackages(db).desktop
   const shouldCreateSnapshot = current === undefined
-  if ((disabled.length === 0 && migrationComplete) || (current === undefined && !shouldCreateSnapshot)) return
+  if ((validDisabled.length === 0 && migrationComplete) || (current === undefined && !shouldCreateSnapshot)) return
   const overrides: Record<string, unknown> = { ...Object.fromEntries(legacyOverrides.map(({ ruleId, action }) => [ruleId, action])), ...currentOverrides }
   // The legacy disabled bit represented an explicit allow override and wins over
   // any partial/newer override written before migration completed.
-  for (const ruleId of disabled) overrides[ruleId] = 'allow'
+  for (const ruleId of validDisabled) overrides[ruleId] = 'allow'
   const migratedLegacyDisabledRuleIds = [...new Set([
     ...(Array.isArray(current?.snapshot.migratedLegacyDisabledRuleIds)
       ? current.snapshot.migratedLegacyDisabledRuleIds.filter((id): id is string => typeof id === 'string') : []),
-    ...disabled
+    ...validDisabled
   ])]
   const snapshot = { ...(current?.snapshot ?? {}), selectedPackage,
     ruleOverrides: overrides, migratedLegacyDisabledRuleIds, legacyDesktopPolicyDataMigrated: true }

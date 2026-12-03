@@ -121,6 +121,9 @@ export function deriveClueExtras(facts: ConfirmRequest['facts']): Partial<Approv
       if (!extras.argsDigest && s.argsDigest) extras.argsDigest = s.argsDigest
     }
   }
+  if (facts.toolName === 'run_shell' && !extras.command && facts.summary?.text?.trim()) {
+    extras.command = facts.summary.text.trim()
+  }
   const scriptAnalysis = facts.signals.find((signal) => signal.kind === 'script-analysis')
   const pathExtraction = facts.signals.find((signal) => signal.kind === 'script-path-extraction')
   const scriptDigest = extras.scriptApprovalBinding?.sha256

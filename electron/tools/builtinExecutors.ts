@@ -938,7 +938,7 @@ async function resolveWriteTargetWithBoundary(input: Record<string, unknown>, ct
     await assertRemoteWriteTargetInsideWorkDir(scope.scopeBase ?? ctx.workDir, scope.normalizedPath)
   }
 
-  if (scope.zone === 'outside-workdir') {
+  if (scope.zone === 'outside-workdir' || scope.zone === 'sensitive-file' || scope.zone === 'system-dir') {
     const parentBase = path.dirname(scope.normalizedPath)
     const fileName = path.basename(scope.normalizedPath)
     const resolved = await resolveSafeWriteTarget(parentBase, fileName)

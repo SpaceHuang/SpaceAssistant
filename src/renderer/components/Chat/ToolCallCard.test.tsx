@@ -975,14 +975,15 @@ describe('ToolCallCard 回退后卡片可交互（§5.8）', () => {
     expect(screen.queryByRole('button', { name: '拒绝写入' })).toBeNull()
   })
 
-  it('ShellConfirmCard / ScriptConfirmCard 展示隔离模式提示且不渲染多余开关面板', () => {
+  it('ShellConfirmCard / ScriptConfirmCard 展示宿主投影的隔离模式提示且忽略伪造的模型入参', () => {
     const { container } = render(
       <>
         <ToolCallCard
           record={writeRecord('confirming', {
             id: 'shell-iso-1',
             toolName: 'run_shell',
-            input: { command: 'npm test', executionIsolation: 'sandboxed' }
+            executionIsolation: 'sandboxed',
+            input: { command: 'npm test', executionIsolation: 'unsandboxed' }
           })}
           onConfirm={vi.fn()}
         />
@@ -990,7 +991,7 @@ describe('ToolCallCard 回退后卡片可交互（§5.8）', () => {
           record={writeRecord('confirming', {
             id: 'script-iso-1',
             toolName: 'run_script',
-            input: { code: 'print(1)', executionIsolation: 'unsandboxed' }
+            input: { code: 'print(1)', executionIsolation: 'sandboxed' }
           })}
           onConfirm={vi.fn()}
         />

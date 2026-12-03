@@ -11,8 +11,8 @@ const rules = [
   { id: 'browser-navigate-ask-remote', when: 'invocation' as const, action: 'ask' as const, reason: 'navigation' },
   { id: 'im-mcp-public-read-review', when: 'invocation' as const, action: 'ask' as const, reason: 'public search' },
   { id: 'im-time-query-review', when: 'invocation' as const, action: 'ask' as const, reason: 'time' },
-  { id: 'script-clean-certified-remote', when: 'invocation' as const, action: 'ask' as const, reason: 'certified clean script' },
-  { id: 'script-dynamic-execution-confirm', when: 'invocation' as const, action: 'confirm-every-time' as const, locked: true, reason: 'dynamic script floor' },
+  { id: 'script-review', when: 'invocation' as const, action: 'ask' as const, reason: 'script review' },
+  { id: 'script-oversize-human-confirm', when: 'invocation' as const, action: 'confirm-every-time' as const, locked: true, reason: 'oversize script floor' },
   { id: 'browser-act-ask-remote', when: 'invocation' as const, action: 'ask' as const, reason: 'ordinary remote browser act', match: { lane: ['wechat', 'feishu'], toolName: 'browser', signals: ['browser-act'], excludeSignals: ['browser-act-dangerous'] } },
   { id: 'im-browser-act-danger-human', when: 'invocation' as const, action: 'ask' as const, locked: true, humanRequired: true, reason: 'dangerous IM browser action' },
   { id: 'im-browser-act-review', when: 'invocation' as const, action: 'ask' as const, reason: 'low-risk browser action' },
@@ -32,20 +32,19 @@ const rules = [
 ]
 
 describe('version-pinned IM behavior candidates', () => {
-  it('retains shared script uncertainty matching when v3 excludes the network Agent candidate', () => {
+  it('retains script-review as auto-evaluator candidate in v3 while keeping script-oversize-human-confirm locked', () => {
     const resolved = resolveImPolicyRulesForVersion({ policyBehaviorVersion: 'im-standard-v3', pkg: 'standard', rules: DEFAULT_POLICY_RULES })
-    const rule = resolved.find((item) => item.id === 'script-uncertified-ask-remote')
-    expect(rule?.match?.signals).toContain('script-analysis:uncertainty')
-    expect(rule?.match?.excludeSignals).toContain('im-script-network-review-candidate:complete')
-    const floor = resolveImPolicyFloorForVersion('im-standard-v3', 'standard').find((item) => item.id === 'script-uncertified-ask-remote')
-    expect(floor?.match?.signals).toContain('script-analysis:uncertainty')
-    expect(floor?.match?.excludeSignals).toContain('im-script-network-review-candidate:complete')
+    const reviewRule = resolved.find((item) => item.id === 'script-review')
+    expect(reviewRule?.action).toBe('auto-evaluator')
+    const oversizeFloor = resolveImPolicyFloorForVersion('im-standard-v3', 'standard').find((item) => item.id === 'script-oversize-human-confirm')
+    expect(oversizeFloor?.locked).toBe(true)
+    expect(oversizeFloor?.action).toBe('confirm-every-time')
   })
 
   it('keeps v3-only locked rules out of frozen v1.6 and v2 rule sets and floors', () => {
     const v3OnlyIds = [
       'im-outside-write-review-materials-incomplete-deny', 'im-shell-review-materials-incomplete-deny',
-      'im-script-review-materials-incomplete-deny', 'im-wechat-attachment-review-materials-incomplete-deny',
+      'im-wechat-attachment-review-materials-incomplete-deny',
       'remote-wechat-media-sensitive-file-outside-deny', 'remote-wechat-media-system-dir-outside-deny'
     ]
     for (const version of ['im-v1.6', 'im-standard-v2'] as const) {
@@ -95,8 +94,8 @@ describe('version-pinned IM behavior candidates', () => {
       ['browser-navigate-ask-remote', 'auto-evaluator'],
       ['im-mcp-public-read-review', 'auto-evaluator'],
       ['im-time-query-review', 'auto-evaluator'],
-      ['script-clean-certified-remote', 'auto-evaluator'],
-      ['script-dynamic-execution-confirm', 'confirm-every-time'],
+      ['script-review', 'auto-evaluator'],
+      ['script-oversize-human-confirm', 'confirm-every-time'],
       ['browser-act-ask-remote', 'auto-evaluator'],
       ['im-browser-act-danger-human', 'ask'],
       ['im-browser-act-review', 'auto-evaluator'],

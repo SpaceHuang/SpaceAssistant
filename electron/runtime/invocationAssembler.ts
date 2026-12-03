@@ -1139,6 +1139,7 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
         const confirmDiff = details.confirmDiff as { oldContent: string; newContent: string; oldPath: string } | undefined
         const mcpEntry = details.mcpEntry as { serverId?: string; serverName?: string; originalName?: string; description?: string } | undefined
         const scriptAnalysis = request.facts.signals.find((signal) => signal.kind === 'script-analysis')
+        const executionIsolationSignal = request.facts.signals.find((signal) => signal.kind === 'execution-isolation')
         const fact: import('../../src/shared/assistantFactAggregator').AssistantFactEvent = {
           type: 'confirm-requested',
           id: call.toolCallId,
@@ -1160,6 +1161,7 @@ export function assembleInvocation(materials: AgentInvocationMaterials): {
             ...(assessment.fillPreview?.length ? { fillPreview: assessment.fillPreview as never } : {})
           } } : {}),
           ...(precheck?.hints ? { shellSecurityHints: precheck.hints as never } : {}),
+          ...(executionIsolationSignal ? { executionIsolation: executionIsolationSignal.mode } : {}),
           ...(typeof details.scriptPathHint === 'string' ? { scriptPathHint: details.scriptPathHint } : {}),
           ...(scriptAnalysis?.findings !== undefined ? { scriptFindings: scriptAnalysis.findings } : {}),
           ...(scriptAnalysis && (scriptAnalysis.totalCount !== undefined || scriptAnalysis.findings !== undefined)
