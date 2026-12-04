@@ -5,10 +5,9 @@ import YAML from 'yaml'
 import { checkWorkflow } from './check-ci-required-coverage.mjs'
 
 const workflow = YAML.parse(await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'))
-const requiredIds = ['test', 'golden_windows', 'sqlite_windows_x64', 'sqlite_macos_x64', 'sqlite_macos_arm64', 'shell_windows_x64', 'shell_macos_x64', 'shell_macos_arm64']
+const requiredIds = ['test', 'sqlite_windows_x64', 'sqlite_macos_x64', 'sqlite_macos_arm64', 'shell_windows_x64', 'shell_macos_x64', 'shell_macos_arm64']
 const displayNames = {
   test: 'CI / Full tests (macOS)',
-  golden_windows: 'CI / Shell golden (Windows)',
   sqlite_windows_x64: 'CI / SQLite probe (Windows x64)',
   sqlite_macos_x64: 'CI / SQLite probe (macOS x64)',
   sqlite_macos_arm64: 'CI / SQLite probe (macOS arm64)',
@@ -17,7 +16,7 @@ const displayNames = {
   shell_macos_arm64: 'CI / Shell contract (macOS arm64)'
 }
 const runners = {
-  test: 'macos-latest', golden_windows: 'windows-latest', sqlite_windows_x64: 'windows-latest',
+  test: 'macos-latest', sqlite_windows_x64: 'windows-latest',
   sqlite_macos_x64: 'macos-15-intel', sqlite_macos_arm64: 'macos-latest', shell_windows_x64: 'windows-latest',
   shell_macos_x64: 'macos-15-intel', shell_macos_arm64: 'macos-latest'
 }
@@ -69,7 +68,7 @@ test('rejects legacy platform matrices and duplicate job identities', () => {
   assert.ok(checkWorkflow(matrix).some((issue) => issue.includes('matrix')))
 
   const duplicate = validWorkflow()
-  duplicate.jobs.test.name = duplicate.jobs.golden_windows.name
+  duplicate.jobs.test.name = duplicate.jobs.sqlite_windows_x64.name
   assert.ok(checkWorkflow(duplicate).some((issue) => issue.includes('duplicate')))
 })
 
