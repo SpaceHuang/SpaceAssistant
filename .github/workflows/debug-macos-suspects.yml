@@ -63,9 +63,9 @@ jobs:
           git config user.email "ci-debug@users.noreply.github.com"
           git config user.name "ci-debug-bot"
           git fetch origin main --depth 1
-          git checkout -B debug/macos-verdict origin/main
+          git checkout -B debug/macos-verdict FETCH_HEAD
           {
-            echo "# macOS suspect verdict @ $(git rev-parse --short HEAD_SRC 2>/dev/null || echo unknown)"
+            echo "# macOS suspect verdict"
             echo "## per-batch summary"
             grep -hE "Test Files|Tests  |Duration" .ci-debug/*.log || true
             echo "## failed / timed-out cases"
