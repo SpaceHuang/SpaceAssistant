@@ -1,0 +1,40 @@
+name: Debug macOS suspect suites
+
+# 临时诊断工作流（不进 ci-required 门禁）：在 macOS 上只跑全量套件挂死嫌疑文件，
+# 用默认 reporter 输出逐文件耗时，定位「4 小时超时」的挂死源。定位后删除本文件。
+
+on:
+  push:
+    branches:
+      - 'feat/security-sandbox-decompensation'
+    paths:
+      - '.github/workflows/debug-macos-suspects.yml'
+
+jobs:
+  suspects:
+    name: Debug / macOS suspect suites
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Initialize Electron binary before test workers
+        run: node scripts/initialize-electron-ci.mjs
+      - run: npm run i18n:generate-types
+      - run: npm run build:agent-provider-pi-ai
+      # 嫌疑 1/2：审批挂起取消路径（本地 Windows 35 个 15s 超时）与 MCP 延迟加载挂死
+      - name: Suspect batch 1 (hostedIntegration + deferred)
+        run: npm exec vitest run electron/claudeStreamHandlers.hostedIntegration.test.ts electron/toolChatLoop.deferred.test.ts --reporter=default
+        timeout-minutes: 12
+      # 嫌疑 3/4：Stage 3 SQLite 会话存储（Windows 锁问题高发区）
+      - name: Suspect batch 2 (sqliteProjectionBuildTask + sessionProjectionBlobStore)
+        run: npm exec vitest run electron/sessionStorage/sqliteProjectionBuildTask.test.ts electron/sessionStorage/infrastructure/sqlite/sessionProjectionBlobStore.test.ts --reporter=default
+        timeout-minutes: 12
+      # 对照组：已知在 macOS 绿的门禁大套件
+      - name: Control (toolCallGate)
+        run: npm exec vitest run electron/confirmation/toolCallGate.test.ts --reporter=default
+        timeout-minutes: 12
