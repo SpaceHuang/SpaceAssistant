@@ -10,9 +10,10 @@ jobs:
   test:
     name: CI / Full tests (macOS)
     runs-on: macos-latest
-    # Full Vitest suite grew past the old 30-minute cap on this branch (arm64 runner
-    # capacity slowdowns included); give the ~25-30 min suite headroom.
-    timeout-minutes: 45
+    # The full suite measurably outgrew both the old 30-minute cap and a 45-minute
+    # bump (cancelled at exactly 45m21s on run 47253139411); the branch's added
+    # policy/renderer/electron suites pushed macOS runtime past 45 minutes.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       # 源文件 NUL 字节检查：只需 git 与 node，放在 npm ci 之前失败即秒级退出
