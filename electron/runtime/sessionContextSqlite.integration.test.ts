@@ -23,7 +23,7 @@ const route = { routeId: 'session-context-replay', protocol: 'anthropic-messages
 
 function createToolExecutionPort() {
   return createPermitBoundToolExecutionPort({
-    permits: new InMemoryExecutionPermitStore(), admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+    permits: new InMemoryExecutionPermitStore(), allowedPhase: 'recheck',
     resolveExpected: async (call) => ({ requestId: 'request', turnId: call.invocationId, invocationId: call.invocationId,
       toolCallId: call.toolCallId, capabilityId: call.toolName, inputSnapshotHash: 'hash', planDigest: 'plan', factsDigest: 'facts',
       authorizationVersion: 'auth', phase: 'recheck' }),

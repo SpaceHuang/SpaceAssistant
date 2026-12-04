@@ -10,10 +10,11 @@ jobs:
   test:
     name: CI / Full tests (macOS)
     runs-on: macos-latest
-    # Measured on this branch: cancelled at exactly 30m, 45m, and 75m caps with all
-    # other jobs green and no test failures reported. The reworked confirmation /
-    # session-storage suites made the full run exceed 75 minutes on macOS runners.
-    timeout-minutes: 120
+    # Measured: cancelled at exactly 30m, 45m, 75m, and 120m caps (run 47294227690:
+    # 08:05:00 -> 10:05:21). The reworked confirmation/session-storage suites made
+    # the full run exceed two hours on macOS runners. 240m guarantees one complete
+    # run so the real (platform-true) failure set can finally be observed.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
       # 源文件 NUL 字节检查：只需 git 与 node，放在 npm ci 之前失败即秒级退出

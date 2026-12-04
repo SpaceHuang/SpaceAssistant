@@ -109,27 +109,12 @@ describe('createRegisteredMcpTool', () => {
     expect(events.some(({ kind }) => kind === 'tool-call-finished')).toBe(true)
   })
 
-  it('real Hosted Host blocks MCP executor when revocation wins after permit consume but before dispatch claim', async () => {
+  it('real Hosted Host blocks MCP executor when revocation wins after permit issue but before the atomic dispatch claim', async () => {
     const route = { routeId: 'mcp-hosted-claim-barrier', protocol: 'anthropic-messages', dialect: 'test-v1', adapterVersion: '1', modelId: 'test-model' }
     const requestId = 'mcp-hosted-claim-request'
     const toolName = 'mcp_docs_search'
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest(requestId, 'desktop', 'mcp-hosted-claim-turn')
-    const admissionLedger = new InMemoryExecutionAdmissionCoordinator()
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const admission = {
-      markPermitConsumed: (...args: Parameters<typeof admissionLedger.markPermitConsumed>) => admissionLedger.markPermitConsumed(...args),
-      beginDispatch: async (...args: Parameters<typeof admissionLedger.beginDispatch>) => {
-        reachedClaim()
-        await claimBarrier
-        return admissionLedger.beginDispatch(...args)
-      },
-      invalidate: (...args: Parameters<typeof admissionLedger.invalidate>) => admissionLedger.invalidate(...args),
-      settle: (...args: Parameters<typeof admissionLedger.settle>) => admissionLedger.settle(...args)
-    }
     const permits = new InMemoryExecutionPermitStore()
     const manager = new McpConnectionManager()
     const execute = vi.fn(async () => ({ success: true, data: 'must not execute' }))
@@ -165,11 +150,18 @@ describe('createRegisteredMcpTool', () => {
       yield { type: 'finish', reason: 'stop' } as const
     } })
     const history = new MemoryHistory()
+    // 单层许可 store 的 consume+claim 已原子化，旧两阶段屏障窗口不再存在。
+    // 确定性后继场景：prepare（签发 permit）之后、原子 claim 之前撤销能力。
     const host = createHostedAgentTurnHost({
       invocationId: requestId, turnId: 'mcp-hosted-claim-turn', routeId: route.routeId,
       providerRegistry: providers, toolRegistry: mcpRegistry, authorizedToolNames: new Set([toolName]),
       capabilities, permits, safetyGate, history,
-      prepareTool: registered.prepareTool, discardPreparedTool: registered.discardPreparedTool,
+      prepareTool: async (call, stage) => {
+        const permitBinding = await registered.prepareTool(call, stage)
+        revocations.revokeToolForLane('desktop', toolName)
+        return permitBinding
+      },
+      discardPreparedTool: registered.discardPreparedTool,
       toolExecution: registered.toolExecution, maxConcurrentTools: 1, maxModelTurns: 3
     })
     const turn = runHostedAgentTurn({
@@ -177,14 +169,10 @@ describe('createRegisteredMcpTool', () => {
       request: { messages: [{ role: 'user', content: 'search docs' }], maxTokens: 64, tools: [...toolSnapshot.entries.values()].map((entry) => ({ name: entry.mappedName, description: entry.description, inputSchema: entry.inputSchema })) }
     })
 
-    await atClaim
-    expect(execute).not.toHaveBeenCalled()
-    expect(revocations.revokeToolForLane('desktop', toolName)).toBe(1)
-    releaseClaim()
     await expect(turn).resolves.toMatchObject({ text: 'revoked before dispatch' })
     expect(execute).not.toHaveBeenCalled()
     expect(providerCalls).toBe(2)
-    expect(admissionLedger.activeLeaseCount(requestId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId)).toBe(0)
     const events = (await history.read(requestId)).events
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-not-dispatched', payload: expect.objectContaining({ toolCallId: 'mcp-claim-call', reason: expect.stringMatching(/REVOKED/) }) }))
     expect(events.some(({ kind }) => kind === 'tool-call-started' || kind === 'tool-call-finished')).toBe(false)
@@ -195,21 +183,6 @@ describe('createRegisteredMcpTool', () => {
     const route = { routeId: 'mcp-hosted-version-barrier', protocol: 'anthropic-messages', dialect: 'test-v1', adapterVersion: '1', modelId: 'test-model' }
     const requestId = 'mcp-hosted-version-request'
     const toolName = 'mcp_docs_search'
-    const admissionLedger = new InMemoryExecutionAdmissionCoordinator()
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const admission = {
-      markPermitConsumed: (...args: Parameters<typeof admissionLedger.markPermitConsumed>) => admissionLedger.markPermitConsumed(...args),
-      beginDispatch: async (...args: Parameters<typeof admissionLedger.beginDispatch>) => {
-        reachedClaim()
-        await claimBarrier
-        return admissionLedger.beginDispatch(...args)
-      },
-      invalidate: (...args: Parameters<typeof admissionLedger.invalidate>) => admissionLedger.invalidate(...args),
-      settle: (...args: Parameters<typeof admissionLedger.settle>) => admissionLedger.settle(...args)
-    }
     const permits = new InMemoryExecutionPermitStore()
     const manager = new McpConnectionManager()
     const execute = vi.fn(async () => ({ success: true, data: 'freshly authorized execution' }))
@@ -224,7 +197,8 @@ describe('createRegisteredMcpTool', () => {
     let authorizationVersion = 'mcp-policy-v1'
     const registered = createRegisteredAgentTurnTools({
       requestId, turnId: 'mcp-hosted-version-turn', registry: mcpRegistry, permits, createExecutionContext: () => ({ lane: 'desktop' }),
-      resolveAuthorizationVersion: () => authorizationVersion
+      resolveAuthorizationVersion: () => authorizationVersion,
+      currentAuthorizationVersion: () => authorizationVersion
     })
     const capabilities = new CapabilityRegistry()
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: {
@@ -245,11 +219,17 @@ describe('createRegisteredMcpTool', () => {
       yield { type: 'finish', reason: 'stop' } as const
     } })
     const history = new MemoryHistory()
+    // 版本变更在 initial prepare 之后到达；recheck 阶段以当前版本重新签发绑定并合法再授权。
     const host = createHostedAgentTurnHost({
       invocationId: requestId, turnId: 'mcp-hosted-version-turn', routeId: route.routeId,
       providerRegistry: providers, toolRegistry: mcpRegistry, authorizedToolNames: new Set([toolName]),
       capabilities, permits, safetyGate, history,
-      prepareTool: registered.prepareTool, discardPreparedTool: registered.discardPreparedTool,
+      prepareTool: async (call, stage) => {
+        const permitBinding = await registered.prepareTool(call, stage)
+        if (stage.kind === 'initial') authorizationVersion = 'mcp-policy-v2'
+        return permitBinding
+      },
+      discardPreparedTool: registered.discardPreparedTool,
       toolExecution: registered.toolExecution, maxConcurrentTools: 1, maxModelTurns: 3
     })
     const turn = runHostedAgentTurn({
@@ -257,14 +237,10 @@ describe('createRegisteredMcpTool', () => {
       request: { messages: [{ role: 'user', content: 'search docs' }], maxTokens: 64, tools: [...toolSnapshot.entries.values()].map((entry) => ({ name: entry.mappedName, description: entry.description, inputSchema: entry.inputSchema })) }
     })
 
-    await atClaim
-    expect(execute).not.toHaveBeenCalled()
-    authorizationVersion = 'mcp-policy-v2'
-    releaseClaim()
     await expect(turn).resolves.toMatchObject({ text: 'authorization changed before dispatch' })
     expect(execute).toHaveBeenCalledOnce()
     expect(providerCalls).toBe(2)
-    expect(admissionLedger.activeLeaseCount(requestId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId)).toBe(0)
     const events = (await history.read(requestId)).events
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({
       toolCallId: 'mcp-version-call', success: true, executionOutcome: 'succeeded'
@@ -272,25 +248,10 @@ describe('createRegisteredMcpTool', () => {
     await manager.shutdown()
   })
 
-  it('real Hosted Host cancels MCP dispatch after permit consume but before claim without entering executor', async () => {
+  it('real Hosted Host cancels MCP dispatch after permit issue but before the atomic claim without entering executor', async () => {
     const route = { routeId: 'mcp-hosted-cancel-barrier', protocol: 'anthropic-messages', dialect: 'test-v1', adapterVersion: '1', modelId: 'test-model' }
     const requestId = 'mcp-hosted-cancel-request'
     const toolName = 'mcp_docs_search'
-    const admissionLedger = new InMemoryExecutionAdmissionCoordinator()
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const admission = {
-      markPermitConsumed: (...args: Parameters<typeof admissionLedger.markPermitConsumed>) => admissionLedger.markPermitConsumed(...args),
-      beginDispatch: async (...args: Parameters<typeof admissionLedger.beginDispatch>) => {
-        reachedClaim()
-        await claimBarrier
-        return admissionLedger.beginDispatch(...args)
-      },
-      invalidate: (...args: Parameters<typeof admissionLedger.invalidate>) => admissionLedger.invalidate(...args),
-      settle: (...args: Parameters<typeof admissionLedger.settle>) => admissionLedger.settle(...args)
-    }
     const permits = new InMemoryExecutionPermitStore()
     const manager = new McpConnectionManager()
     const execute = vi.fn(async () => ({ success: true, data: 'must not execute' }))
@@ -319,34 +280,35 @@ describe('createRegisteredMcpTool', () => {
       yield { type: 'finish', reason: 'tool-calls' } as const
     } })
     const history = new MemoryHistory()
+    const controller = new AbortController()
+    // turn 取消在 prepare 之后、原子 claim 之前到达 → 线性化为 CANCELLED，executor 不进入。
     const host = createHostedAgentTurnHost({
       invocationId: requestId, turnId: 'mcp-hosted-cancel-turn', routeId: route.routeId,
       providerRegistry: providers, toolRegistry: mcpRegistry, authorizedToolNames: new Set([toolName]),
       capabilities, permits, safetyGate, history,
-      prepareTool: registered.prepareTool, discardPreparedTool: registered.discardPreparedTool,
+      prepareTool: async (call, stage) => {
+        const permitBinding = await registered.prepareTool(call, stage)
+        controller.abort(new Error('cancel before MCP dispatch claim'))
+        return permitBinding
+      },
+      discardPreparedTool: registered.discardPreparedTool,
       toolExecution: registered.toolExecution, maxConcurrentTools: 1, maxModelTurns: 2
     })
-    const controller = new AbortController()
     const turn = runHostedAgentTurn({
       host, invocationId: requestId, turnId: 'mcp-hosted-cancel-turn', routeId: route.routeId,
       request: { messages: [{ role: 'user', content: 'search docs' }], maxTokens: 64, signal: controller.signal, tools: [...toolSnapshot.entries.values()].map((entry) => ({ name: entry.mappedName, description: entry.description, inputSchema: entry.inputSchema })) }
     })
 
     try {
-      await atClaim
-      expect(execute).not.toHaveBeenCalled()
-      controller.abort(new Error('cancel before MCP dispatch claim'))
-      releaseClaim()
       await expect(turn).rejects.toBeInstanceOf(AgentTurnCancelledError)
       expect(execute).not.toHaveBeenCalled()
       expect(providerCalls).toBe(1)
-      expect(admissionLedger.activeLeaseCount(requestId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId)).toBe(0)
       const events = (await history.read(requestId)).events
       expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-not-dispatched', payload: expect.objectContaining({ toolCallId: 'mcp-cancel-call', reason: expect.stringMatching(/CANCELLED/) }) }))
       expect(events.some(({ kind }) => kind === 'tool-call-started' || kind === 'tool-call-finished')).toBe(false)
       expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: expect.objectContaining({ status: 'cancelled' }) })
     } finally {
-      releaseClaim()
       await manager.shutdown()
     }
   })

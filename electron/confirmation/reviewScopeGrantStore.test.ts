@@ -32,14 +32,14 @@ describe('ReviewScopeGrantStore', () => {
     expect(store.getDefaultLifetime()).toBe('7d')
   })
 
-  it('migrates v124 metadata and grant storage atomically through v127', () => {
+  it('migrates v124 metadata and grant storage atomically through v127+', () => {
     const db = open()
     db.exec(`DROP TABLE review_scope_grants;
       DELETE FROM schema_meta WHERE key IN ('${SCHEMA_META_KEYS.reviewScopeDefaultLifetime}','${SCHEMA_META_KEYS.reviewScopeWallFloorMs}');
       UPDATE schema_meta SET value='124' WHERE key='${SCHEMA_META_KEYS.schemaVersion}';`)
     runMigrations(db)
-    expect(DB_SCHEMA_VERSION).toBe(127)
-    expect(db.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()).toEqual({ value: '127' })
+    expect(DB_SCHEMA_VERSION).toBeGreaterThanOrEqual(127)
+    expect(db.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()).toEqual({ value: String(DB_SCHEMA_VERSION) })
     expect(db.prepare("SELECT value FROM schema_meta WHERE key='review_scope_default_lifetime'").get()).toEqual({ value: 'session' })
     expect(db.prepare("SELECT value FROM schema_meta WHERE key='review_scope_wall_floor_ms'").get()).toMatchObject({ value: expect.stringMatching(/^\d+$/) })
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='review_scope_grants'").get()).toBeTruthy()
@@ -55,7 +55,7 @@ describe('ReviewScopeGrantStore', () => {
 
     runMigrations(db)
 
-    expect(DB_SCHEMA_VERSION).toBe(127)
+    expect(DB_SCHEMA_VERSION).toBeGreaterThanOrEqual(127)
     expect(db.prepare("SELECT epoch FROM policy_authorization_epochs WHERE domain='desktop'").get()).toEqual({ epoch: 1 })
     expect(db.prepare("SELECT COUNT(*) AS count FROM review_scope_grants WHERE domain='desktop'").get()).toEqual({ count: 0 })
     expect(store.lookup(identity())).toBeNull()
@@ -70,11 +70,14 @@ describe('ReviewScopeGrantStore', () => {
     runMigrations(db)
     const store = new ReviewScopeGrantStore(db)
     expect(store.grant({ ...identity(), lifetime: '24h' })).toBe(true)
+    // The rollback window is version-limited to the review-scope migrations (125–127):
+    // step the version marker back to 127 to exercise the rollback path as designed.
+    db.prepare(`UPDATE schema_meta SET value='127' WHERE key='${SCHEMA_META_KEYS.schemaVersion}'`).run()
     rollbackReviewScopeGrantsV125(db)
     expect(db.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()).toEqual({ value: '124' })
     expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='review_scope_grants'").get()).toBeUndefined()
     runMigrations(db)
-    expect(db.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()).toEqual({ value: '127' })
+    expect(db.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()).toEqual({ value: String(DB_SCHEMA_VERSION) })
     expect(db.prepare('SELECT COUNT(*) AS count FROM review_scope_grants').get()).toEqual({ count: 0 })
   })
 

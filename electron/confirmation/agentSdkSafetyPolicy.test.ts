@@ -538,9 +538,8 @@ describe('createAgentSdkSafetyPolicy', () => {
     const policy = createAgentSdkSafetyPolicy({
       resolveGateArgs: async (current) => ({ ...gateArgs, phase: current.phase === 'recheck' ? 'recheck' : 'initial' }),
       evaluateGate: (args) => evaluateToolCallGate(args),
-      onConfirmed: (_binding, result) => {
-        if (result.approvedPathScope) executionContext.approvedPathScope = result.approvedPathScope
-      }
+      // 与生产一致：结构化 permit 交接把确认后的 approvedPathScope 写入执行上下文
+      ...createAgentSdkStructuralPermitHandoff({ updateExecutionContext: (_call, update) => { update(executionContext) } })
     })
     const confirmedBinding = {
       ...binding, requestId: 'feishu-request', turnId: 'feishu-turn', invocationId: 'feishu-invocation', toolCallId: 'feishu-tool',

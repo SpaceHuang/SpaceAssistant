@@ -174,7 +174,7 @@ describe('policy domain read IPC contract', () => {
     expect(overridden).toMatchObject({ status: 'committed', revision: 2 })
     const afterOverride = readImPolicySnapshot(conn, { supportedBehaviorVersions: ['im-standard-v2'] })
     expect(afterOverride.snapshot.ruleOverrides).toMatchObject({ 'remote-outside-write-deny': 'allow' })
-    await expect(write({}, { lane: 'wechat', expectedRevision: afterOverride.revision, change: { kind: 'rule-override', ruleId: 'script-unmodeled-path-ask', action: 'maybe' } })).rejects.toThrow('POLICY_ACTION_INVALID')
+    await expect(write({}, { lane: 'wechat', expectedRevision: afterOverride.revision, change: { kind: 'rule-override', ruleId: 'remote-outside-write-deny', action: 'maybe' } })).rejects.toThrow('POLICY_ACTION_INVALID')
     await expect(write({}, { lane: 'wechat', expectedRevision: afterOverride.revision, change: { kind: 'capability-permission', capabilityId: 'env.system', permission: 'superuser' } })).rejects.toThrow('POLICY_PERMISSION_INVALID')
     expect(readImPolicySnapshot(conn, { supportedBehaviorVersions: ['im-standard-v2'] })).toEqual(afterOverride)
     expect(conn.prepare('SELECT COUNT(*) AS count FROM policy_audit_events').get()).toEqual({ count: 2 })

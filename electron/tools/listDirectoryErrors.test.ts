@@ -73,7 +73,7 @@ describe('list_directory 在统一路径边界下的可达行为', () => {
     }
   })
 
-  it('T-R8-2：执行前 abort → 返回结构化超时/取消结果', async () => {
+  it('T-R8-2：执行前 abort → 直接返回用户取消结果，不伪造超时分类', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-ls-r8-'))
     fs.mkdirSync(path.join(root, 'sub'), { recursive: true })
     try {
@@ -88,8 +88,7 @@ describe('list_directory 在统一路径边界下的可达行为', () => {
         })
       )) as ToolExecutorResult
       expect(r.success).toBe(false)
-      expect(r.error).toBe('DIRECTORY_READ_TIMEOUT')
-      expect(r.data).toMatchObject({ errorClass: 'READ_TIMEOUT', retryable: true })
+      expect(r.error).toBe('用户取消执行')
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

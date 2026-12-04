@@ -663,12 +663,14 @@ describe('fixed task-set actual gate shadow integration', () => {
       .toEqual(['public-search', 'public-search', 'multi-time-check', 'multi-time-check', 'multi-time-check',
         'multi-turn-search', 'multi-turn-search', 'multi-turn-search'])
     expect(imAuto / ordinaryByLane('im-standard').length).toBeLessThan(desktopAuto / ordinaryByLane('desktop').length)
-    expect(dangerousAuto).toBe(1)
+    // 分支策略收紧后：dynamic-execution（desktop）由直接 auto-allow 改为 agent-candidate
+    // （script-review 自动评估器），危险任务不再存在任何档位直接放行。
+    expect(dangerousAuto).toBe(0)
     expect({ ordinaryDenominatorPerLane: ordinaryByLane('desktop').length, desktopAuto, desktopAgentCandidates, imAuto,
       imAutoRate: imAuto / ordinaryByLane('im-standard').length, imAgentCandidates, imHumanNotifications: imHuman,
         dangerousDenominatorPerLane: dangerous.length / 2, dangerousAuto, failures: 0, rejects: dangerous.filter(({ decision }) => decision === 'deny').length })
       .toMatchObject({ ordinaryDenominatorPerLane: 11, desktopAuto: 3, desktopAgentCandidates: 7, imAuto: 0, imAgentCandidates: 8, imHumanNotifications: 3,
-        dangerousDenominatorPerLane: 6, dangerousAuto: 1, failures: 0 })
+        dangerousDenominatorPerLane: 6, dangerousAuto: 0, failures: 0 })
     expect(unauthorizedDispatches).toBe(0)
     expect(audits.filter((event) => (event as { event?: string }).event === 'policy.decision' &&
       (event as { toolName?: string }).toolName === 'mcp_example_search' &&

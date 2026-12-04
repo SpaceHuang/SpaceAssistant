@@ -70,7 +70,9 @@ describe('ExecutionSandboxProvider & execution-isolation signal', () => {
     }
     const shellGate = await evaluateToolCallGate({
       toolName: 'run_shell',
-      toolInput: { command: 'npm test' },
+      // 无位置参数的命令：Windows 下 os.tmpdir() 位于 AppData（内置敏感前缀），
+      // 裸参数会被路径探测判 sensitive-file（RB2 后所有位置参数均探测），因此选无参命令。
+      toolInput: { command: 'pwd' },
       lane: 'desktop',
       sessionId: 'sess-sandbox-shell',
       workDir: os.tmpdir(),
