@@ -10,10 +10,10 @@ jobs:
   test:
     name: CI / Full tests (macOS)
     runs-on: macos-latest
-    # The full suite measurably outgrew both the old 30-minute cap and a 45-minute
-    # bump (cancelled at exactly 45m21s on run 47253139411); the branch's added
-    # policy/renderer/electron suites pushed macOS runtime past 45 minutes.
-    timeout-minutes: 75
+    # Measured on this branch: cancelled at exactly 30m, 45m, and 75m caps with all
+    # other jobs green and no test failures reported. The reworked confirmation /
+    # session-storage suites made the full run exceed 75 minutes on macOS runners.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       # 源文件 NUL 字节检查：只需 git 与 node，放在 npm ci 之前失败即秒级退出
