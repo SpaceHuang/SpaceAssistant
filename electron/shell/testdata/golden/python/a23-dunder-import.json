@@ -1,9 +1,0 @@
-{
-  "id": "a23-dunder-import",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A4",
-    "B10"
-  ],
-  "coverage": "complete"
-}

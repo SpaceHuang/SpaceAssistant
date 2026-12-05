@@ -36,7 +36,7 @@ describe('defaultRules denyClass 全量标注（R2 · O4 定案）', () => {
   })
 
   it('deny 规则中「产品禁令」类标 forbidden；预算暂停类标 insufficient-info', () => {
-    for (const id of ['script-network-deny-remote', 'remote-shell-disabled', 'im-no-wechat-send', 'ingress-direct-other-deny']) {
+    for (const id of ['remote-shell-disabled', 'im-no-wechat-send', 'ingress-direct-other-deny']) {
       expect(DEFAULT_POLICY_RULES.find((r) => r.id === id)?.denyClass).toBe('forbidden')
     }
     for (const id of ['remote-outbound-budget-pause-wechat', 'remote-outbound-budget-pause-lark']) {

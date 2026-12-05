@@ -1,8 +1,0 @@
-{
-  "id": "a34-getattr-os",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "B1"
-  ],
-  "coverage": "complete"
-}

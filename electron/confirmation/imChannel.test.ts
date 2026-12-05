@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+﻿import { describe, expect, it, vi } from 'vitest'
 import { ImChannel } from './imChannel'
-import { createImChannelForTest } from './imChannelTestUtils'
+import { createImChannelForTest } from '../testSupport/imChannelTestUtils'
 import type { AuditSink } from './channels'
 import type { ConfirmRequest, MemoryTier, SecurityAuditEvent } from '../../src/shared/confirmation/types'
 import { ConfirmIdSpace } from '../../packages/agent-sdk/src/runtime/components'

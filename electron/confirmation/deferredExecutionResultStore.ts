@@ -18,11 +18,8 @@ export type DeferredExecutionResult = {
 
 type ResultRow = {
   todo_id: string; invocation_id: string; dispatch_key: string; state: DeferredExecutionState
+  outbox_state: 'pending' | 'delivered' | null
   result_json: string | null; dispatch_started_at: number; updated_at: number
-}
-type OutboxRow = {
-  outbox_id: string; todo_id: string; invocation_id: string; dispatch_key: string; result_json: string
-  state: 'pending' | 'delivered'; created_at: number; updated_at: number
 }
 
 function rowToResult(row: ResultRow): DeferredExecutionResult {
@@ -38,14 +35,14 @@ export function createDeferredExecutionResultStore(db: AppDatabase, options: { a
   const liveConn = () => getDbConnection(db)
 
   function getByTodo(todoId: string): DeferredExecutionResult | null {
-    const row = liveConn().prepare(`SELECT todo_id,invocation_id,dispatch_key,state,result_json,dispatch_started_at,updated_at
+    const row = liveConn().prepare(`SELECT todo_id,invocation_id,dispatch_key,state,outbox_state,result_json,dispatch_started_at,updated_at
       FROM deferred_execution_results WHERE todo_id=?`).get(todoId) as ResultRow | undefined
     return row ? rowToResult(row) : null
   }
 
-  function outboxForTodo(todoId: string): OutboxRow[] {
-    return liveConn().prepare(`SELECT outbox_id,todo_id,invocation_id,dispatch_key,result_json,state,created_at,updated_at
-      FROM deferred_completion_outbox WHERE todo_id=? ORDER BY created_at,outbox_id`).all(todoId) as OutboxRow[]
+  function outboxForTodo(todoId: string): ResultRow[] {
+    return liveConn().prepare(`SELECT todo_id,invocation_id,dispatch_key,state,outbox_state,result_json,dispatch_started_at,updated_at
+      FROM deferred_execution_results WHERE todo_id=? AND outbox_state IS NOT NULL AND result_json IS NOT NULL`).all(todoId) as ResultRow[]
   }
 
   function persistResult(todoId: string, result: Record<string, unknown>, now: number): { result: DeferredExecutionResult; duplicate: boolean } {
@@ -57,12 +54,8 @@ export function createDeferredExecutionResultStore(db: AppDatabase, options: { a
         return { result: current, duplicate: true }
       }
       const resultJson = JSON.stringify(result)
-      liveConn().prepare(`UPDATE deferred_execution_results SET state='completion_outboxed',result_json=?,updated_at=?
+      liveConn().prepare(`UPDATE deferred_execution_results SET state='completion_outboxed',outbox_state='pending',result_json=?,updated_at=?
         WHERE todo_id=? AND state='dispatching'`).run(resultJson, now, todoId)
-      liveConn().prepare(`INSERT OR IGNORE INTO deferred_completion_outbox(
-        outbox_id,todo_id,invocation_id,dispatch_key,result_json,state,created_at,updated_at
-      ) SELECT ?,todo_id,invocation_id,dispatch_key,?,'pending',?,? FROM deferred_execution_results WHERE todo_id=?`)
-        .run(randomUUID(), resultJson, now, now, todoId)
       const todo = liveConn().prepare('SELECT origin_session_id FROM deferred_todos WHERE todo_id=?').get(todoId) as { origin_session_id: string } | undefined
       if (todo?.origin_session_id) appendWakeEvent(db, { sessionId: todo.origin_session_id, type: 'safety-recovery',
         reasonKey: `deferred-completion:${current.dispatchKey}`, payloadRef: { kind: 'safety-approval', approvalId: todoId } })
@@ -131,12 +124,8 @@ export function createDeferredExecutionResultStore(db: AppDatabase, options: { a
           }
           return existing
         }
-        liveConn().prepare(`INSERT INTO deferred_execution_results(todo_id,invocation_id,dispatch_key,state,result_json,dispatch_started_at,updated_at)
-          VALUES(?,?,?,'completion_outboxed',?,?,?)`).run(input.todoId, input.invocationId, input.dispatchKey,
-          JSON.stringify(result), now, now)
-        liveConn().prepare(`INSERT INTO deferred_completion_outbox(
-          outbox_id,todo_id,invocation_id,dispatch_key,result_json,state,created_at,updated_at
-        ) VALUES(?,?,?,?,?,'pending',?,?)`).run(randomUUID(), input.todoId, input.invocationId, input.dispatchKey,
+        liveConn().prepare(`INSERT INTO deferred_execution_results(todo_id,invocation_id,dispatch_key,state,outbox_state,result_json,dispatch_started_at,updated_at)
+          VALUES(?,?,?,'completion_outboxed','pending',?,?,?)`).run(input.todoId, input.invocationId, input.dispatchKey,
           JSON.stringify(result), now, now)
         appendWakeEvent(db, { sessionId: todo.origin_session_id, type: 'safety-recovery',
           reasonKey: `deferred-completion:${input.dispatchKey}`, payloadRef: { kind: 'safety-approval', approvalId: input.todoId } })
@@ -148,7 +137,7 @@ export function createDeferredExecutionResultStore(db: AppDatabase, options: { a
     async recover(dispatchKey: string, queryResult: (key: string) => Promise<
       { status: 'found'; dispatchKey: string; result: Record<string, unknown> } | { status: 'unknown' }
     >): Promise<{ state: DeferredExecutionState; duplicate?: boolean; replayAllowed?: boolean }> {
-      const row = liveConn().prepare(`SELECT todo_id,invocation_id,dispatch_key,state,result_json,dispatch_started_at,updated_at
+      const row = liveConn().prepare(`SELECT todo_id,invocation_id,dispatch_key,state,outbox_state,result_json,dispatch_started_at,updated_at
         FROM deferred_execution_results WHERE dispatch_key=?`).get(dispatchKey) as ResultRow | undefined
       if (!row) return { state: 'outcome_unknown', replayAllowed: false }
       const current = rowToResult(row)
@@ -169,13 +158,11 @@ export function createDeferredExecutionResultStore(db: AppDatabase, options: { a
 
     markCompletionDelivered(todoId: string, now = Date.now()): boolean {
       return runInTransaction(liveConn(), () => {
-        const outbox = outboxForTodo(todoId).find((item) => item.state === 'pending')
-        if (!outbox) return outboxForTodo(todoId).some((item) => item.state === 'delivered')
-        const changed = liveConn().prepare("UPDATE deferred_completion_outbox SET state='delivered',updated_at=? WHERE outbox_id=? AND state='pending'")
-          .run(now, outbox.outbox_id)
-        if (Number(changed.changes) !== 1) return false
-        liveConn().prepare("UPDATE deferred_execution_results SET state='delivered',updated_at=? WHERE todo_id=? AND state='completion_outboxed'")
+        const outbox = outboxForTodo(todoId).find((item) => item.outbox_state === 'pending')
+        if (!outbox) return outboxForTodo(todoId).some((item) => item.outbox_state === 'delivered')
+        const changed = liveConn().prepare("UPDATE deferred_execution_results SET state='delivered',outbox_state='delivered',updated_at=? WHERE todo_id=? AND outbox_state='pending'")
           .run(now, todoId)
+        if (Number(changed.changes) !== 1) return false
         db.save()
         return true
       })
@@ -191,10 +178,8 @@ export function createDeferredExecutionResultStore(db: AppDatabase, options: { a
     /** Remove only the empty reservation for a caller-proven pre-dispatch policy rejection. */
     abandonKnownNotDispatched(todoId: string, dispatchKey: string, now = Date.now()): boolean {
       return runInTransaction(liveConn(), () => {
-        const outbox = liveConn().prepare('SELECT 1 FROM deferred_completion_outbox WHERE todo_id=? LIMIT 1').get(todoId)
-        if (outbox) return false
         const changed = liveConn().prepare(`DELETE FROM deferred_execution_results
-          WHERE todo_id=? AND dispatch_key=? AND state='dispatching' AND result_json IS NULL`).run(todoId, dispatchKey)
+          WHERE todo_id=? AND dispatch_key=? AND state='dispatching' AND outbox_state IS NULL AND result_json IS NULL`).run(todoId, dispatchKey)
         if (Number(changed.changes) !== 1) return false
         db.save()
         return true
@@ -205,13 +190,13 @@ export function createDeferredExecutionResultStore(db: AppDatabase, options: { a
 
     listCompletionOutbox(todoId: string): Array<{ state: 'pending' | 'delivered'; result: Record<string, unknown>; dispatchKey: string }> {
       return outboxForTodo(todoId).map((row) => ({
-        state: row.state, result: JSON.parse(row.result_json) as Record<string, unknown>, dispatchKey: row.dispatch_key
+        state: row.outbox_state!, result: JSON.parse(row.result_json!) as Record<string, unknown>, dispatchKey: row.dispatch_key
       }))
     },
     listRecoverableSessionIds(channel: 'feishu' | 'wechat'): string[] {
       return (liveConn().prepare(`SELECT DISTINCT t.origin_session_id AS session_id FROM deferred_todos t
-        JOIN deferred_execution_results r ON r.todo_id=t.todo_id JOIN deferred_completion_outbox o ON o.todo_id=t.todo_id
-        WHERE t.channel=? AND r.state IN ('completion_outboxed','delivered') AND o.state IN ('pending','delivered')
+        JOIN deferred_execution_results r ON r.todo_id=t.todo_id
+        WHERE t.channel=? AND r.state IN ('completion_outboxed','delivered') AND r.outbox_state IN ('pending','delivered')
         ORDER BY t.origin_session_id`).all(channel) as Array<{ session_id: string }>).map(({ session_id }) => session_id)
     },
   }

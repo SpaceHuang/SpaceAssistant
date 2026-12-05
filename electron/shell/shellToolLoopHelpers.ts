@@ -1,9 +1,12 @@
 import { logShellAgentEvent } from './shellAgentLogger'
-import { analyzeShellCommand } from './analyzeShellCommand'
+import {
+  classifyShellCommand,
+  parseSimpleShellCommand,
+  type ShellQuickClassification
+} from './shellQuickClassifier'
 import {
   canShowShellTrustOption,
-  matchesTrustedCommand,
-  parseSimpleShellCommand
+  matchesTrustedCommand
 } from './shellCommandTrust'
 import type { ShellAnalysisResult } from './shellTypes'
 import type { ShellConfig, ShellSecurityHints } from '../../src/shared/domainTypes'
@@ -20,6 +23,31 @@ export type RunShellPrecheckResult =
     }
   | { ok: true; analysis: ShellAnalysisResult; legacyAutoAllowEligible: boolean; legacyPolicy: LegacyShellPolicyInput; hints: ShellSecurityHints }
 
+function classificationToAnalysis(command: string, cls: ShellQuickClassification): ShellAnalysisResult {
+  const verdict = cls.disposition === 'hard-blocked' ? 'deny' : cls.disposition === 'read-only' ? 'allow' : 'ask'
+  return {
+    verdict,
+    ...(cls.validatorId ? { validatorId: cls.validatorId } : {}),
+    ...(cls.denyType ? { denyType: cls.denyType } : {}),
+    ...(cls.denyReason ? { denyReason: cls.denyReason } : {}),
+    segments: cls.argv.length ? [command.trim()] : [],
+    pathVerdict: {
+      decision: verdict,
+      violations: [],
+      warnings: [],
+      outsideWorkDirRisk: cls.outsideWorkDirRisk,
+      requiresRiskAck: cls.hasMetasyntax
+    },
+    shellSecurityHints: {
+      requiresRiskAck: cls.hasMetasyntax || cls.outsideWorkDirRisk,
+      outsideWorkDirRisk: cls.outsideWorkDirRisk,
+      warnings: [],
+      ...(cls.validatorId ? { validatorId: cls.validatorId } : {}),
+      ...(cls.denyType ? { denyType: cls.denyType } : {})
+    }
+  }
+}
+
 export async function precheckRunShellTool(args: {
   command: string
   workDir: string
@@ -28,20 +56,11 @@ export async function precheckRunShellTool(args: {
   /** P2 端口化：trusted-command 记账写经端口注入（真相类，不允许静默停写）。 */
   shellPrecheck?: { touchTrustedCommand: (command: string) => void } | null
   analysis?: ShellAnalysisResult
+  classification?: ShellQuickClassification
 }): Promise<RunShellPrecheckResult> {
-  const analysis = args.analysis ?? await analyzeShellCommand(
-    args.workDir,
-    args.command,
-    process.platform,
-    args.shellConfig,
-    args.userDataDir
-  )
+  const classification = args.classification ?? classifyShellCommand(args.command, process.platform)
+  const analysis = args.analysis ?? classificationToAnalysis(args.command, classification)
 
-  // R5：仅 deny 预检短路；unsupported 不再产出 shellPrecheckDeny——
-  // 该事实随 analysis 下传，由 gate 提取为 shell-unsupported-structure 信号走引擎（§4.5.1 零特例）
-  // B2（评审 2026-09-28）：段数超限保留结构化短路——gate 的 extractor 会裸调
-  // parseShellSegments（无捕获），>50 段命令会以未捕获异常炸掉整轮工具循环；
-  // 该类命令本就无法安全分析，fail-closed 且错误形态可读。
   if (analysis.verdict === 'unsupported' && analysis.unsupportedReason === 'too-many-segments') {
     return {
       ok: false,
@@ -62,9 +81,17 @@ export async function precheckRunShellTool(args: {
 
   const profile = profileForPlatform(process.platform)
   const legacyPolicy = adaptLegacyShellConfig(args.command, analysis.segments, args.shellConfig, `${profile.id}:${profile.dialect}`)
+  if (legacyPolicy.permissionDecision === 'deny') {
+    return {
+      ok: false,
+      error: '命令命中已配置的拒绝规则，已拒绝执行',
+      auditReason: 'legacy_rule_deny',
+      validatorId: legacyPolicy.matchedRuleId,
+      denyType: 'strong'
+    }
+  }
   const parsedCommand = parseSimpleShellCommand(args.command)
-  const analysisComplete = analysis.facts?.analysisCompleteness === 'complete'
-  const legacyAutoAllowEligible = analysisComplete && parsedCommand.persistable && !parsedCommand.hasMetasyntax &&
+  const legacyAutoAllowEligible = parsedCommand.persistable && !parsedCommand.hasMetasyntax &&
     !analysis.shellSecurityHints.requiresRiskAck &&
     (legacyPolicy.permissionDecision === 'allow' || legacyPolicy.trustedCacheKeys.length > 0)
   if (legacyAutoAllowEligible && matchesTrustedCommand(args.command, args.shellConfig?.trustedCommands)) {

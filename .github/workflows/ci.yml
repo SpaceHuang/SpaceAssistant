@@ -10,17 +10,17 @@ jobs:
   test:
     name: CI / Full tests (macOS)
     runs-on: macos-latest
-    # Full Vitest suite takes about 18 minutes on CI; leave room for macOS runner variance.
-    timeout-minutes: 30
+    # Measured: cancelled at exactly 30m, 45m, 75m, and 120m caps (run 47294227690:
+    # 08:05:00 -> 10:05:21). The reworked confirmation/session-storage suites made
+    # the full run exceed two hours on macOS runners. 240m guarantees one complete
+    # run so the real (platform-true) failure set can finally be observed.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
       # 源文件 NUL 字节检查：只需 git 与 node，放在 npm ci 之前失败即秒级退出
       # （背景：Node 22 node:sqlite 按 NUL 截断读出字符串，字面 NUL 曾致 CI 与本地结果不一致）
       - name: Check source files for NUL bytes
         run: npm run check:no-nul
-      # tree-sitter 受控 wasm/node-types 哈希校验：只需 node，与 check:no-nul 同层秒级失败
-      - name: Check tree-sitter wasm hashes
-        run: npm run check:treesitter-wasm
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
@@ -125,19 +125,6 @@ jobs:
         run: node scripts/initialize-electron-ci.mjs
       - name: Probe chat IPC business lifecycle
         run: npm run probe:chat-business-ipc
-  golden_windows:
-    name: CI / Shell golden (Windows)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          cache: 'npm'
-      - run: npm ci
-      - run: npm run i18n:generate-types
-      # Shell/Python Golden 基线在 win32 录制：路径判定语义与宿主平台耦合（P1-8），固定 windows 运行
-      - run: npm exec vitest run electron/shell/shellGolden.test.ts electron/shell/scriptGolden.test.ts
 
   sqlite_windows_x64:
     name: CI / SQLite probe (Windows x64)
@@ -244,7 +231,6 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - test
-      - golden_windows
       - sqlite_windows_x64
       - sqlite_macos_x64
       - sqlite_macos_arm64

@@ -5,7 +5,7 @@ import type { ToolExecutionContext } from './types'
 import { buildShellEnv } from '../processOutputEncoding'
 import { applyPlaywrightInstallShellEnv } from '../shell/shellSpawnEnv'
 import { planShellExec, type ShellSpawnSpec } from '../shell/shellExecPlan'
-import { analyzeShellFacts } from '../shell/shellAnalyzer'
+import { classifyShellCommand } from '../shell/shellQuickClassifier'
 import { assertPreparedShellExecutionCurrent, captureShellPathSnapshot, prepareShellExecution, type PreparedShellExecution } from '../shell/preparedShellExecution'
 import { profileForPlatform, buildShellArgs } from '../shell/shellProfiles'
 import { resolveShellEnvironment } from '../shell/environmentResolver'
@@ -151,7 +151,7 @@ export async function planRunShellExecution(
     timeoutMs: timeoutSec * 1000,
     ioMaxBytes: shellConfig?.maxInlineOutputBytes ?? DEFAULT_IO_MAX,
     environment: Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-    facts: analyzeShellFacts(command, profile.dialect),
+    facts: classifyShellCommand(command, process.platform),
     configRevision: shellConfigRevision(shellConfig),
     policyRevision: ctx.policyRevision ?? 'runtime',
     dependencySnapshot: { platform: process.platform, profileId: profile.id, executable: spec.executable, environmentFingerprint: resolved.fingerprint },

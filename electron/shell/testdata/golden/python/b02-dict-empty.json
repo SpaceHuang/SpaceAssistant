@@ -1,9 +1,0 @@
-{
-  "id": "b02-dict-empty",
-  "group": "previously-failed",
-  "patternIds": [],
-  "coverage": "partial",
-  "uncertaintyKinds": [
-    "implicit-call-unresolved"
-  ]
-}

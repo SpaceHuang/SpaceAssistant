@@ -1,1 +1,0 @@
-Get-ChildItem -Filter *.tmp | Remove-Item

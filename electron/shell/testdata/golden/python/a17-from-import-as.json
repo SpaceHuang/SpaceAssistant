@@ -1,9 +1,0 @@
-{
-  "id": "a17-from-import-as",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A1",
-    "B7"
-  ],
-  "coverage": "complete"
-}

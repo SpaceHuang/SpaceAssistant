@@ -148,6 +148,7 @@ export function deserializeToolCallsFromDb(raw: string | null | undefined): Tool
       ...(Array.isArray(c.memoryTiers) ? { memoryTiers: c.memoryTiers } : {}),
       confirmDiff: c.confirmDiff,
       ...(typeof c.shellSecurityHints === 'object' && c.shellSecurityHints ? { shellSecurityHints: c.shellSecurityHints } : {}),
+      ...(c.executionIsolation === 'sandboxed' || c.executionIsolation === 'unsandboxed' ? { executionIsolation: c.executionIsolation } : {}),
       ...(typeof c.autoApproveFallback === 'object' && c.autoApproveFallback ? { autoApproveFallback: c.autoApproveFallback } : {}),
       ...(typeof c.autoAnswerer === 'boolean' ? { autoAnswerer: c.autoAnswerer } : {}),
       ...(c.remoteConfirmation === 'wechat' || c.remoteConfirmation === 'feishu'

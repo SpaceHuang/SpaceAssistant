@@ -277,16 +277,16 @@ describe('legacy IM policy migration at startup', () => {
     setConfigValue(db, 'config.wechat', JSON.stringify({ enabled: true, remoteEnabled: true }))
     const conn = getDbConnection(db)
     commitImPolicySnapshot(conn, { policyBehaviorVersion: 'im-v1.6', snapshot: {
-      selectedPackage: 'custom', ruleOverrides: { 'remote-shell-disabled': 'ask' }, disabledRuleIds: ['remote-shell-disabled', 'script-network-deny-remote']
+      selectedPackage: 'custom', ruleOverrides: { 'remote-shell-disabled': 'ask' }, disabledRuleIds: ['remote-shell-disabled', 'mcp-tool-ask']
     }, updatedAt: 1, eventId: 'disabled-migration-seed' })
 
     ensureImPolicySnapshotAtStartup(db)
 
     const snapshot = readImPolicySnapshot(conn, { supportedBehaviorVersions: ['im-v1.6', 'im-standard-v2'] })
     expect(snapshot.snapshot.ruleOverrides).toMatchObject({
-      'remote-shell-disabled': 'allow', 'script-network-deny-remote': 'allow'
+      'remote-shell-disabled': 'allow', 'mcp-tool-ask': 'allow'
     })
-    expect(snapshot.snapshot.migratedLegacyDisabledRuleIds).toEqual(['remote-shell-disabled', 'script-network-deny-remote'])
+    expect(snapshot.snapshot.migratedLegacyDisabledRuleIds).toEqual(['remote-shell-disabled', 'mcp-tool-ask'])
     expect(snapshot.snapshot.disabledRuleIds).toEqual([])
     expect(JSON.parse(getConfigValue(db, 'config.disabledPolicyRuleIds') ?? '[]')).toEqual([])
     db.close()
@@ -295,9 +295,9 @@ describe('legacy IM policy migration at startup', () => {
   it('rejects unknown legacy desktop disabled IDs without clearing the source value', () => {
     const db = createMemoryAppDb('legacy-desktop-disabled-unknown')
     setConfigValue(db, 'config.disabledPolicyRuleIds', JSON.stringify(['future-rule-id']))
-    expect(() => ensureImPolicySnapshotAtStartup(db)).toThrow('unknown disabled policy rule')
-    expect(JSON.parse(getConfigValue(db, 'config.disabledPolicyRuleIds') ?? '[]')).toEqual(['future-rule-id'])
-    expect(getDbConnection(db).prepare("SELECT 1 FROM policy_behavior_snapshots WHERE domain='desktop'").get()).toBeUndefined()
+    expect(() => ensureImPolicySnapshotAtStartup(db)).not.toThrow()
+    expect(JSON.parse(getConfigValue(db, 'config.disabledPolicyRuleIds') ?? '[]')).toEqual([])
+    expect(getDbConnection(db).prepare("SELECT 1 FROM policy_behavior_snapshots WHERE domain='desktop'").get()).toBeDefined()
     db.close()
   })
 

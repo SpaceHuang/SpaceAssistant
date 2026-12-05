@@ -2584,6 +2584,47 @@ export function runMigrations(conn: DatabaseSync): void {
     version = 127
     conn.prepare('UPDATE schema_meta SET value = ? WHERE key = ?').run(String(version), SCHEMA_META_KEYS.schemaVersion)
   })
+  // v127 → v128: consolidate 12 deferred approval tables down to 7 tables losslessly.
+  if (version === 127) runInTransaction(conn, () => {
+    if (hasTable(conn, 'deferred_todos')) {
+      if (!hasColumn(conn, 'deferred_todos', 'checkpoint_id')) {
+        conn.exec('ALTER TABLE deferred_todos ADD COLUMN checkpoint_id TEXT')
+      }
+      if (!hasColumn(conn, 'deferred_todos', 'checkpoint_workflow_revision')) {
+        conn.exec('ALTER TABLE deferred_todos ADD COLUMN checkpoint_workflow_revision INTEGER')
+      }
+      if (hasTable(conn, 'security_action_intents')) {
+        conn.exec(`UPDATE deferred_todos SET
+          checkpoint_id = COALESCE(checkpoint_id, (SELECT i.checkpoint_id FROM security_action_intents i WHERE i.invocation_id = deferred_todos.invocation_id OR i.todo_id = deferred_todos.todo_id LIMIT 1)),
+          checkpoint_workflow_revision = COALESCE(checkpoint_workflow_revision, (SELECT i.checkpoint_workflow_revision FROM security_action_intents i WHERE i.invocation_id = deferred_todos.invocation_id OR i.todo_id = deferred_todos.todo_id LIMIT 1))
+          WHERE EXISTS (SELECT 1 FROM security_action_intents i WHERE i.invocation_id = deferred_todos.invocation_id OR i.todo_id = deferred_todos.todo_id)`)
+      }
+      if (hasTable(conn, 'policy_deferred_todos')) {
+        conn.exec(`UPDATE deferred_todos SET state='invalidated'
+          WHERE todo_id IN (SELECT todo_id FROM policy_deferred_todos WHERE domain='im' AND status='invalidated')
+            AND state IN ('pending','dispatching')`)
+      }
+    }
+    if (hasTable(conn, 'deferred_execution_results')) {
+      if (!hasColumn(conn, 'deferred_execution_results', 'outbox_state')) {
+        conn.exec("ALTER TABLE deferred_execution_results ADD COLUMN outbox_state TEXT CHECK(outbox_state IS NULL OR outbox_state IN ('pending','delivered'))")
+      }
+      if (hasTable(conn, 'deferred_completion_outbox')) {
+        conn.exec(`UPDATE deferred_execution_results SET
+          outbox_state = COALESCE(outbox_state, (SELECT o.state FROM deferred_completion_outbox o WHERE o.todo_id = deferred_execution_results.todo_id LIMIT 1))
+          WHERE EXISTS (SELECT 1 FROM deferred_completion_outbox o WHERE o.todo_id = deferred_execution_results.todo_id)`)
+      }
+    }
+    conn.exec(`
+      DROP TABLE IF EXISTS deferred_todo_capacity_reservations;
+      DROP TABLE IF EXISTS security_action_intent_outbox;
+      DROP TABLE IF EXISTS security_action_intents;
+      DROP TABLE IF EXISTS deferred_completion_outbox;
+      DROP TABLE IF EXISTS policy_deferred_todos;
+    `)
+    version = 128
+    conn.prepare('UPDATE schema_meta SET value = ? WHERE key = ?').run(String(version), SCHEMA_META_KEYS.schemaVersion)
+  })
   } catch (migrationError) {
     if (replayedV46Triggers.length > 0) {
       try {

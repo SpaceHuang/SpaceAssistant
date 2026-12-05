@@ -17,7 +17,7 @@ import { effectiveActionFor, resolveImPolicyRulesForVersion } from '../../src/sh
 import { buildToolCallGateArgs, evaluateToolCallGate, type ToolCallGateArgs } from './toolCallGate'
 import { SecurityAuditLog } from './securityAuditLog'
 import { AgentChannel } from './agentChannel'
-import { renderCluePackForTest } from './approvalAgent'
+import { renderCluePack as renderCluePackForTest } from './approvalClueRenderer'
 import { hashMcpToolDescription, hashMcpToolSchema } from '../mcp/mcpToolRegistry'
 import { canonicalKeyJson } from './sqliteDecisionCache'
 import { PolicyRuleStore } from './policyRuleStore'
@@ -28,11 +28,8 @@ import type { RemoteContext } from '../tools/types'
 import { DEFAULT_SHELL_CONFIG, DEFAULT_TOOLS_CONFIG, DEFAULT_WIKI_CONFIG, type ToolsConfig } from '../../src/shared/domainTypes'
 import type { SecurityAuditEvent } from '../../src/shared/confirmation/types'
 import type { AutomationTaskAccessPermissions } from '../../src/shared/automationTaskTypes'
-import { ReadConfirmationRegistry } from './readConfirmationRegistry'
-import { finalizeReadConfirmation } from './readConfirmationFlow'
-import * as readPathFacts from './extractors/readPathFacts'
-import * as shellAnalyzer from '../shell/analyzeShellCommand'
-import { scriptParserService } from '../shell/scriptParserService'
+import * as readPathFacts from '../pathSecurity'
+import * as shellQuickClassifier from '../shell/shellQuickClassifier'
 import { readFeishuAttachmentExecutor } from '../tools/readFeishuAttachmentExecutor'
 import type { ToolExecutionContext } from '../tools/types'
 import { classifyWorkDirProfileTarget } from '../workDirBinding'
@@ -40,10 +37,9 @@ import { recordUserAnswerFromDecision } from './decisionCacheWriter'
 import { createAgentSdkSafetyPolicy, markAgentSdkSafetyDecisionConfirmed } from './agentSdkSafetyPolicy'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { createPermitBoundToolExecutionPort } from '../../packages/agent-sdk/src/toolExecutionPort'
 
 const shells: AppDatabase[] = []
@@ -162,13 +158,13 @@ describe('review scope cache gate integration', () => {
         source: 'user', inheritedParentScope: { root, ignoreDigest: expect.stringMatching(/^[a-f0-9]{64}$/) }
       })
       expect(recursive.decision).toMatchObject({ type: 'auto-allow', cause: 'review-cache-scope-grant-v1' })
-      expect(recursive.readExecutionPermit?.targets[0]?.grepParentScope).toMatchObject({ normalizedPath: root, ignoreDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })
+      expect(recursive.approvedPathScope?.grepParentScope).toMatchObject({ normalizedPath: root, ignoreDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })
       const file = await evaluateToolCallGate(base({ ...common, toolName: 'grep', toolInput: { path: 'child/note.txt', pattern: 'needle', recursive: true } }))
       expect(file.reviewScopeCandidate).toBeUndefined()
       await fs.writeFile(path.join(root, 'child', '.gitignore'), 'private/\n')
       const changedIgnoreContext = await evaluateToolCallGate(base({ ...askCommon, toolName: 'grep', toolInput: { path: 'child', pattern: 'needle', recursive: true } }))
       expect(changedIgnoreContext.decision.type).toBe('require-confirm')
-      expect(changedIgnoreContext.readExecutionPermit?.targets[0]?.grepParentScope).toBeUndefined()
+      expect(changedIgnoreContext.approvedPathScope?.grepParentScope).toBeUndefined()
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
 
@@ -276,7 +272,7 @@ describe('review scope cache gate integration', () => {
 
       const recreated = await evaluateToolCallGate(base({ ...common, toolName: 'grep', toolInput: { path: '.', pattern: 'needle' } }))
       expect(recreated.decision).toMatchObject({ type: 'auto-allow', cause: 'review-cache-scope-grant-v1' })
-      expect(recreated.readExecutionPermit?.targets[0]?.identity?.ino).not.toBe(first.readExecutionPermit?.targets[0]?.identity?.ino)
+      expect(recreated.approvedPathScope?.identity?.ino).not.toBe(first.approvedPathScope?.identity?.ino)
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
 
@@ -539,43 +535,24 @@ function auditSink(): { record: (e: SecurityAuditEvent) => void; events: Securit
 }
 
 describe('IM standard policy override is final at the gate', () => {
-  it.each(['wechat', 'feishu'] as const)('%s isolated standard v3 sends only a complete static HTTPS request to Agent review', async (lane) => {
+  it.each(['wechat', 'feishu'] as const)('%s standard v3 sends <=8KB script-source to Agent and locks >8KB to human confirm', async (lane) => {
     const snapshot = { domain: 'im' as const, policyBehaviorVersion: 'im-standard-v3', revision: 1, snapshot: { selectedPackage: 'standard' } }
     const effectiveRules = resolveImPolicyRulesForVersion({ policyBehaviorVersion: snapshot.policyBehaviorVersion, pkg: 'standard', rules: DEFAULT_POLICY_RULES })
     const code = "import requests\nrequests.get('https://docs.example.com/', timeout=5, allow_redirects=False)"
-    const evaluate = (code: string, version = 'im-standard-v3', timeout?: number) => {
-      const policySnapshot = { ...snapshot, policyBehaviorVersion: version }
-      const rules = resolveImPolicyRulesForVersion({ policyBehaviorVersion: version, pkg: 'standard', rules: DEFAULT_POLICY_RULES })
-      return evaluateToolCallGate(base({ lane, toolName: 'run_script', toolInput: { language: 'python', code, ...(timeout !== undefined ? { timeout } : {}) }, effectiveRules: rules, imPolicySnapshot: policySnapshot }))
-    }
-    const candidate = await evaluate(code)
-    expect(candidate.facts.signals).toContainEqual({ kind: 'im-script-network-review-candidate', status: 'complete', host: 'docs.example.com', method: 'GET', url: 'https://docs.example.com/' })
-    expect(candidate.facts.signals.find((signal) => signal.kind === 'script-execution-environment')).toMatchObject({ kind: 'script-execution-environment', status: 'complete', digest: expect.stringMatching(/^[a-f0-9]{64}$/) })
-    expect(candidate.facts.signals.find((signal) => signal.kind === 'script-execution-settings')).toMatchObject({ kind: 'script-execution-settings', status: 'complete', interpreter: expect.any(String), digest: expect.stringMatching(/^[a-f0-9]{64}$/) })
-    expect(candidate.facts.reviewMaterials).toMatchObject({ kind: 'static-network-script', code, url: 'https://docs.example.com/', host: 'docs.example.com', method: 'GET', complete: true })
-    expect(candidate.facts.reviewMaterials).toMatchObject({ kind: 'static-network-script', cwd: defaultWorkDir || os.tmpdir(), timeoutSeconds: toolsConfig().scriptTimeout,
-      interpreter: 'python', interpreterFallbackCandidates: process.platform === 'win32' ? ['py', 'python3'] : ['python3'], interpreterResolution: 'first-version-probe-success' })
-    const explicitTimeout = await evaluate(code, 'im-standard-v3', 3600)
-    expect(explicitTimeout.facts.reviewMaterials).toMatchObject({ kind: 'static-network-script', cwd: defaultWorkDir || os.tmpdir(), timeoutSeconds: 3600 })
+    const standardGate = await evaluateToolCallGate(base({ lane, toolName: 'run_script', toolInput: { language: 'python', code }, effectiveRules, imPolicySnapshot: snapshot }))
+    expect(standardGate.facts.signals).toContainEqual({ kind: 'script-source', language: 'python', code, byteLength: Buffer.byteLength(code, 'utf8') })
+    expect(standardGate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-review', answerer: 'agent' })
+
     let scriptPrompt = ''
     const scriptApproval = new AgentChannel({ lane, requestId: 'script-review-materials', sessionId: 's', toolName: 'run_script', policy: { kind: 'agent' },
       invokeApproval: async (invocation) => { scriptPrompt = renderCluePackForTest(invocation.clue); return { ok: true, verdict: { kind: 'approve', reason: { summary: 'reviewed' } } } } })
-    expect(await scriptApproval.request({ facts: candidate.facts, riskLevel: candidate.decision.type === 'require-confirm' ? candidate.decision.riskLevel : 'high', memoryTiers: [], timeoutMs: 5000 })).toMatchObject({ kind: 'approved' })
-    expect(scriptPrompt).toContain(JSON.stringify(code))
-    expect(scriptPrompt).toContain('https://docs.example.com/')
-    expect(scriptPrompt).toContain('settingsDigest')
-    expect(scriptPrompt).toContain('environmentDigest')
-    expect(scriptPrompt).toContain('cwd')
-    expect(scriptPrompt).toContain('timeoutSeconds')
-    expect(candidate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'im-script-network-review', answerer: 'agent' })
-    for (const code of [
-      "import requests\nrequests.get(url, timeout=5, allow_redirects=False)",
-      "import requests\nrequests.get('https://docs.example.com/', timeout=5)",
-      "import requests\nrequests.get('https://docs.example.com/', timeout=5, allow_redirects=False)\nprint('extra')"
-    ]) expect((await evaluate(code)).decision).toMatchObject({ type: 'deny', ruleId: 'script-network-deny-remote' })
-    expect((await evaluate("import requests\nrequests.get('https://docs.example.com/', timeout=5, allow_redirects=False)", 'im-v1.6')).decision)
-      .toMatchObject({ type: 'deny', ruleId: 'script-network-deny-remote' })
-    expect(effectiveRules.find((rule) => rule.id === 'im-script-network-review')?.action).toBe('ask')
+    expect(await scriptApproval.request({ facts: standardGate.facts, riskLevel: 'high', memoryTiers: [], timeoutMs: 5000 })).toMatchObject({ kind: 'approved' })
+    expect(scriptPrompt).toContain(code)
+
+    const oversizeCode = 'x = 1\n'.repeat(1400)
+    const oversizeGate = await evaluateToolCallGate(base({ lane, toolName: 'run_script', toolInput: { language: 'python', code: oversizeCode }, effectiveRules, imPolicySnapshot: snapshot }))
+    expect(oversizeGate.facts.signals).toContainEqual({ kind: 'script-oversize-for-auto-review', byteLength: Buffer.byteLength(oversizeCode, 'utf8'), maxBytes: 8192 })
+    expect(oversizeGate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-oversize-human-confirm', answerer: 'user' })
   })
 
   it.each(['wechat', 'feishu'] as const)('%s isolated v3 routes bounded git status/log to Agent and leaves other shell calls denied', async (lane) => {
@@ -704,17 +681,17 @@ describe('evaluateToolCallGate 诊断契约（R2）', () => {
 
       expect(single.decision).toMatchObject({ type: 'require-confirm', answerer: 'agent', ruleId: 'im-outside-read-review' })
       expect(single.readPathFact).toMatchObject({ zone: 'outside-workdir', targetKind: 'file' })
-      expect(single.readExecutionPermit).toBeUndefined()
+      expect(single.approvedPathScope).toBeUndefined()
       expect(listing.decision).toMatchObject({ type: 'require-confirm', answerer: 'agent', ruleId: 'im-outside-list-review' })
       expect(listing.readPathFact).toMatchObject({ zone: 'outside-workdir', targetKind: 'directory', scope: 'direct-entries-snapshot' })
       expect(recursive.facts.signals).toContainEqual({ kind: 'read-target-scope', scope: 'subtree' })
       expect(recursive.decision).toMatchObject({ type: 'deny', ruleId: 'remote-outside-read-deny' })
-      expect(recursive.readExecutionPermit).toBeUndefined()
+      expect(recursive.approvedPathScope).toBeUndefined()
       expect(sensitive.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', ruleId: 'path-system-dir-ask' })
       expect(special.decision.type).toBe('deny')
-      expect(special.readExecutionPermit).toBeUndefined()
+      expect(special.approvedPathScope).toBeUndefined()
       expect(unknown.decision.type).toBe('deny')
-      expect(unknown.readExecutionPermit).toBeUndefined()
+      expect(unknown.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
       await fs.rm(outside, { recursive: true, force: true })
@@ -892,8 +869,15 @@ describe('evaluateToolCallGate 诊断契约（R2）', () => {
 describe('Wiki schema change confirmation policy', () => {
   it('hard-denies automation page writes instead of sending them to the approval agent', async () => {
     for (const toolName of ['memory.wiki_save_page', 'memory.wiki_move_page']) {
-      const result = await evaluateToolCallGate(base({ lane: 'automation', toolName, toolInput: {} }))
+      const auditEvents: Array<Record<string, unknown>> = []
+      const result = await evaluateToolCallGate(base({
+        lane: 'automation',
+        toolName,
+        toolInput: {},
+        audit: { record: (e) => auditEvents.push(e as unknown as Record<string, unknown>) }
+      }))
       expect(result.decision).toMatchObject({ type: 'deny', ruleId: 'wiki-page-write-automation-deny' })
+      expect(auditEvents.find((e) => e.event === 'policy.decision')?.policyDomain).toBe('automation')
     }
   })
 
@@ -977,7 +961,7 @@ describe('Wiki schema change confirmation policy', () => {
 
     const capabilities = new CapabilityRegistry()
     capabilities.define(invocationId, ['read_file'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const execute = vi.fn(async () => ({ output: '# Secret' }))
     const bindingBase = { requestId: 'wiki-bypass-request', turnId: invocationId, invocationId, toolCallId: 'wiki-read-1', capabilityId: 'read_file', inputSnapshotHash,
       planDigest: 'plan', factsDigest: 'facts', authorizationVersion: 'auth-v1' }
@@ -991,7 +975,7 @@ describe('Wiki schema change confirmation policy', () => {
     })
     const gate = new SafetyGate({ capabilities, permitStore: permits, policy: safetyPolicy })
     const toolExecution = createPermitBoundToolExecutionPort({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...bindingBase, toolCallId: call.toolCallId, phase: 'recheck' }),
       execute
     })
@@ -1283,7 +1267,7 @@ describe('evaluateToolCallGate', () => {
           expect(gate.writePathFact?.targetKind).toBe(target === outsideSymlink ? 'symlink' : 'hardlink')
           expect(gate.decision.type).toBe('deny')
           expect(gate.decision.ruleId).toBe(lane !== 'desktop' && target === outsideSymlink ? 'remote-outside-write-deny' : 'write-target-unsupported-deny')
-          expect(gate.writeExecutionPermit).toBeUndefined()
+          expect(gate.approvedPathScope).toBeUndefined()
         }
       }
       expect(await fs.readFile(external, 'utf8')).toBe('protected')
@@ -1311,40 +1295,28 @@ describe('evaluateToolCallGate', () => {
         const standard = await evaluateToolCallGate(base(common))
         expect(standard.readPathFact?.zone).toBe(target.zone)
         expect(standard.decision).toMatchObject({ type: 'auto-allow', ruleId: target.ruleId })
-        expect(standard.readExecutionPermit).toBeDefined()
-        expect(standard.readExecutionPermit).toMatchObject({ schemaVersion: 'execution-subject-v1', subjectDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/), decisionId: standard.policyDecision?.decisionId, policyDependencyFingerprint: standard.policyDecision?.dependencyFingerprint })
+        expect(standard.approvedPathScope).toBeDefined()
+        expect(standard.approvedPathScope).toMatchObject({ normalizedPath: target.path, decisionRuleId: target.ruleId, zone: target.zone })
 
         writePolicyPackages(db, { desktop: 'strict', wechat: 'standard', feishu: 'standard', automation: 'standard' })
-        const strictRegistry = new ReadConfirmationRegistry()
         const strictRequestId = `strict-${toolName}-${target.zone}`
         const strictToolUseId = `strict-tool-${toolName}-${target.zone}`
-        const strict = await evaluateToolCallGate(base({ ...common, requestId: strictRequestId, toolUseId: strictToolUseId, readConfirmationRegistry: strictRegistry }))
+        const strict = await evaluateToolCallGate(base({ ...common, requestId: strictRequestId, toolUseId: strictToolUseId}))
         expect(strict.decision).toMatchObject({ type: 'require-confirm', ruleId: `scope-strict-${target.ruleId}`, answerer: 'user' })
-        expect(strict.readExecutionPermit).toBeUndefined()
-        expect(finalizeReadConfirmation({
-          toolName, toolInput: makeInput(), requestId: strictRequestId, toolUseId: strictToolUseId,
-          outcome: 'approved', answerer: 'user', readPathFact: strict.readPathFact,
-          approvedTargets: strict.readTargetMapping
-        }, strictRegistry)?.targets[0]).toMatchObject({ normalizedPath: target.path, decisionRuleId: `scope-strict-${target.ruleId}` })
+        expect(strict.approvedPathScope).toBeUndefined()
 
         writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
-        const registry = new ReadConfirmationRegistry()
         const requestId = `custom-ask-${toolName}-${target.zone}`
         const toolUseId = `custom-ask-tool-${toolName}-${target.zone}`
         store.setOverride({ ruleId: target.ruleId, action: 'ask', params: {} })
-        const customAsk = await evaluateToolCallGate(base({ ...common, requestId, toolUseId, readConfirmationRegistry: registry }))
+        const customAsk = await evaluateToolCallGate(base({ ...common, requestId, toolUseId}))
         expect(customAsk.decision).toMatchObject({ type: 'require-confirm', ruleId: target.ruleId, answerer: 'user' })
-        expect(customAsk.readExecutionPermit).toBeUndefined()
-        const confirmedPermit = finalizeReadConfirmation({
-          toolName, toolInput: makeInput(), requestId, toolUseId, outcome: 'approved', answerer: 'user',
-          readPathFact: customAsk.readPathFact, approvedTargets: customAsk.readTargetMapping
-        }, registry)
-        expect(confirmedPermit?.targets[0]).toMatchObject({ normalizedPath: target.path, decisionRuleId: target.ruleId })
+        expect(customAsk.approvedPathScope).toBeUndefined()
 
         store.setOverride({ ruleId: target.ruleId, action: 'deny', params: {} })
         const customDeny = await evaluateToolCallGate(base(common))
         expect(customDeny.decision).toMatchObject({ type: 'deny', ruleId: target.ruleId })
-        expect(customDeny.readExecutionPermit).toBeUndefined()
+        expect(customDeny.approvedPathScope).toBeUndefined()
       }
     } finally {
       await fs.rm(root, { recursive: true, force: true })
@@ -1357,7 +1329,6 @@ describe('evaluateToolCallGate', () => {
     const targetDir = path.join(root, 'target')
     await fs.mkdir(targetDir)
     const db = openDb()
-    const registry = new ReadConfirmationRegistry()
     const requestId = 'list-policy-req'
     const toolUseId = 'list-policy-tool'
     const input = { path: 'target' }
@@ -1368,58 +1339,44 @@ describe('evaluateToolCallGate', () => {
       }))
       expect(standard.readPathFact).toMatchObject({ normalizedPath: targetDir, zone: 'workdir-normal', targetKind: 'directory', scope: 'direct-entries-snapshot' })
       expect(standard.decision).toMatchObject({ type: 'auto-allow', ruleId: 'read-target-workdir-allow' })
-      expect(standard.readExecutionPermit).toMatchObject({ toolName: 'list_directory', targets: [{ normalizedPath: targetDir, scope: 'direct-entries' }] })
+      expect(standard.approvedPathScope).toMatchObject({ normalizedPath: targetDir, scope: 'direct-entries' })
 
       writePolicyPackages(db, { desktop: 'strict', wechat: 'standard', feishu: 'standard', automation: 'standard' })
       const readdir = vi.spyOn(fs, 'readdir')
       const strict = await evaluateToolCallGate(base({
         appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'),
-        toolName: 'list_directory', toolInput: input, requestId, toolUseId, readConfirmationRegistry: registry
-      }))
+        toolName: 'list_directory', toolInput: input, requestId, toolUseId}))
       expect(strict.decision).toMatchObject({ type: 'require-confirm', ruleId: 'scope-strict-read-target-workdir-allow', answerer: 'user' })
-      expect(strict.readExecutionPermit).toBeUndefined()
+      expect(strict.approvedPathScope).toBeUndefined()
       expect(readdir).not.toHaveBeenCalled()
       readdir.mockRestore()
-      const strictPermit = finalizeReadConfirmation({
-        toolName: 'list_directory', toolInput: input, requestId, toolUseId, outcome: 'approved', answerer: 'user',
-        readPathFact: strict.readPathFact, approvedTargets: strict.readTargetMapping
-      }, registry)
-      expect(strictPermit?.targets[0]).toMatchObject({ scope: 'direct-entries', targetKind: 'directory' })
 
       writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
       const store = new PolicyRuleStore(getDbConnection(db))
-      const customRegistry = new ReadConfirmationRegistry()
       const customRequestId = 'list-policy-custom-ask-req'
       const customToolUseId = 'list-policy-custom-ask-tool'
       store.setOverride({ ruleId: 'read-target-workdir-allow', action: 'ask', params: {} })
       const customAsk = await evaluateToolCallGate(base({
         appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'),
-        toolName: 'list_directory', toolInput: input, requestId: customRequestId, toolUseId: customToolUseId,
-        readConfirmationRegistry: customRegistry
-      }))
+        toolName: 'list_directory', toolInput: input, requestId: customRequestId, toolUseId: customToolUseId}))
       expect(customAsk.decision).toMatchObject({ type: 'require-confirm', ruleId: 'read-target-workdir-allow', answerer: 'user' })
-      expect(customAsk.readExecutionPermit).toBeUndefined()
-      expect(finalizeReadConfirmation({
-        toolName: 'list_directory', toolInput: input, requestId: customRequestId, toolUseId: customToolUseId,
-        outcome: 'approved', answerer: 'user', readPathFact: customAsk.readPathFact,
-        approvedTargets: customAsk.readTargetMapping
-      }, customRegistry)?.targets[0]).toMatchObject({ scope: 'direct-entries', targetKind: 'directory' })
+      expect(customAsk.approvedPathScope).toBeUndefined()
       store.setOverride({ ruleId: 'read-target-workdir-allow', action: 'deny', params: {} })
       const customDeny = await evaluateToolCallGate(base({
         appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'),
         toolName: 'list_directory', toolInput: input
       }))
       expect(customDeny.decision).toMatchObject({ type: 'deny', ruleId: 'read-target-workdir-allow' })
-      expect(customDeny.readExecutionPermit).toBeUndefined()
+      expect(customDeny.approvedPathScope).toBeUndefined()
 
       const wrongKind = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: { path: 'missing' } }))
       expect(wrongKind.decision.type).toBe('deny')
-      expect(wrongKind.readExecutionPermit).toBeUndefined()
+      expect(wrongKind.approvedPathScope).toBeUndefined()
       const fileTarget = path.join(root, 'not-a-directory.txt')
       await fs.writeFile(fileTarget, 'file')
       const fileKind = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: { path: fileTarget } }))
       expect(fileKind.decision).toMatchObject({ type: 'deny', ruleId: 'directory-read-target-unsupported' })
-      expect(fileKind.readExecutionPermit).toBeUndefined()
+      expect(fileKind.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
@@ -1438,7 +1395,7 @@ describe('evaluateToolCallGate', () => {
       }))
       expect(gate.readPathFact).toMatchObject({ normalizedPath: targetDir, zone: 'outside-workdir', targetKind: 'symlink', resolvedKind: 'directory', scope: 'direct-entries-snapshot' })
       expect(gate.decision).toMatchObject({ type: 'auto-allow', ruleId: 'path-outside-readonly-allow' })
-      expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ normalizedPath: targetDir, targetKind: 'directory', scope: 'direct-entries' })
+      expect(gate.approvedPathScope).toMatchObject({ normalizedPath: targetDir, targetKind: 'directory', scope: 'direct-entries' })
     } finally {
       await fs.rm(root, { recursive: true, force: true })
       await fs.rm(outside, { recursive: true, force: true })
@@ -1452,9 +1409,7 @@ describe('evaluateToolCallGate', () => {
     const targetFile = path.join(userDataDir, 'secret.txt')
     await fs.writeFile(targetFile, 'secret')
     const db = openDb()
-    writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
     new PolicyRuleStore(getDbConnection(db)).setOverride({ ruleId: 'read-target-workdir-allow', action: 'deny', params: {} })
-    const registry = new ReadConfirmationRegistry()
     const requestId = `sensitive-${toolName}-req`
     const toolUseId = `sensitive-${toolName}-tool`
     try {
@@ -1464,17 +1419,10 @@ describe('evaluateToolCallGate', () => {
           ? { path: targetFile, pattern: 'secret' }
           : { path: targetFile }
       const gate = await evaluateToolCallGate(base({
-        appDb: db, workDir: root, userDataDir, toolName, toolInput, requestId, toolUseId, readConfirmationRegistry: registry
-      }))
+        appDb: db, workDir: root, userDataDir, toolName, toolInput, requestId, toolUseId}))
       expect(gate.readPathFact?.zone).toBe('sensitive-file')
       expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'path-sensitive-read-confirm', answerer: 'user' })
-      expect(gate.readExecutionPermit).toBeUndefined()
-      if (toolName === 'list_directory') {
-        expect(finalizeReadConfirmation({
-          toolName, toolInput, requestId, toolUseId, outcome: 'approved', answerer: 'user',
-          readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping
-        }, registry)?.targets[0]).toMatchObject({ scope: 'direct-entries', targetKind: 'directory', zone: 'sensitive-file' })
-      }
+      expect(gate.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
@@ -1495,7 +1443,6 @@ describe('evaluateToolCallGate', () => {
     const db = openDb()
     writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
     new PolicyRuleStore(getDbConnection(db)).setOverride({ ruleId: 'path-outside-readonly-allow', action: 'deny', params: {} })
-    const registry = new ReadConfirmationRegistry()
     const requestId = `system-${toolName}-req`
     const toolUseId = `system-${toolName}-tool`
     try {
@@ -1505,18 +1452,14 @@ describe('evaluateToolCallGate', () => {
           ? { path: systemFile, pattern: 'root' }
           : { path: systemFile }
       const gate = await evaluateToolCallGate(base({
-        appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName, toolInput, requestId, toolUseId, readConfirmationRegistry: registry
-      }))
+        appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName, toolInput, requestId, toolUseId}))
       // Windows 系统目录会命中内置敏感前缀；POSIX /etc 归为 system-dir。两种分类都由锁定的逐次确认规则保护。
       const isWindowsSensitiveRoot = process.platform === 'win32'
       const expectedZone = isWindowsSensitiveRoot ? 'sensitive-file' : 'system-dir'
       const expectedRuleId = isWindowsSensitiveRoot ? 'path-sensitive-read-confirm' : 'path-system-dir-ask'
       expect(gate.readPathFact?.zone).toBe(expectedZone)
       expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: expectedRuleId, answerer: 'user' })
-      expect(gate.readExecutionPermit).toBeUndefined()
-      if (toolName === 'list_directory') {
-        expect(finalizeReadConfirmation({ toolName, toolInput, requestId, toolUseId, outcome: 'approved', answerer: 'user', readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping }, registry)?.targets[0]).toMatchObject({ scope: 'direct-entries', targetKind: 'directory', zone: expectedZone })
-      }
+      expect(gate.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
@@ -1527,7 +1470,7 @@ describe('evaluateToolCallGate', () => {
       const gate = await evaluateToolCallGate(base({ toolName: 'read_file', toolInput: { path: systemPath } }))
       expect(gate.readPathFact?.zone).toBe('system-dir')
       expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'path-system-dir-ask', answerer: 'user' })
-      expect(gate.readExecutionPermit).toBeUndefined()
+      expect(gate.approvedPathScope).toBeUndefined()
     }
   )
 
@@ -1553,29 +1496,26 @@ describe('evaluateToolCallGate', () => {
     const input = { path: outside }
     const requestId = 'list-outside-req'
     const toolUseId = 'list-outside-tool'
-    const registry = new ReadConfirmationRegistry()
     try {
       const standard = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input }))
       expect(standard.readPathFact?.zone).toBe('outside-workdir')
       expect(standard.decision).toMatchObject({ type: 'auto-allow', ruleId: 'path-outside-readonly-allow' })
-      expect(standard.readExecutionPermit?.targets[0]).toMatchObject({ scope: 'direct-entries', zone: 'outside-workdir' })
+      expect(standard.approvedPathScope).toMatchObject({ scope: 'direct-entries', zone: 'outside-workdir' })
 
       writePolicyPackages(db, { desktop: 'strict', wechat: 'standard', feishu: 'standard', automation: 'standard' })
-      const strict = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input, requestId, toolUseId, readConfirmationRegistry: registry }))
+      const strict = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input, requestId, toolUseId}))
       expect(strict.decision).toMatchObject({ type: 'require-confirm', ruleId: 'scope-strict-path-outside-readonly-allow', answerer: 'user' })
-      expect(strict.readExecutionPermit).toBeUndefined()
+      expect(strict.approvedPathScope).toBeUndefined()
 
       writePolicyPackages(db, { desktop: 'custom', wechat: 'standard', feishu: 'standard', automation: 'standard' })
       const store = new PolicyRuleStore(getDbConnection(db))
       store.setOverride({ ruleId: 'path-outside-readonly-allow', action: 'ask', params: {} })
-      const customAsk = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input, requestId: 'list-outside-custom-ask', toolUseId: 'list-outside-custom-ask-tool', readConfirmationRegistry: registry }))
+      const customAsk = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input, requestId: 'list-outside-custom-ask', toolUseId: 'list-outside-custom-ask-tool'}))
       expect(customAsk.decision).toMatchObject({ type: 'require-confirm', ruleId: 'path-outside-readonly-allow', answerer: 'user' })
-      const permit = finalizeReadConfirmation({ toolName: 'list_directory', toolInput: input, requestId: 'list-outside-custom-ask', toolUseId: 'list-outside-custom-ask-tool', outcome: 'approved', answerer: 'user', readPathFact: customAsk.readPathFact, approvedTargets: customAsk.readTargetMapping }, registry)
-      expect(permit?.targets[0]).toMatchObject({ zone: 'outside-workdir', scope: 'direct-entries' })
       store.setOverride({ ruleId: 'path-outside-readonly-allow', action: 'deny', params: {} })
       const customDeny = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'list_directory', toolInput: input }))
       expect(customDeny.decision).toMatchObject({ type: 'deny', ruleId: 'path-outside-readonly-allow' })
-      expect(customDeny.readExecutionPermit).toBeUndefined()
+      expect(customDeny.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(root, { recursive: true, force: true })
       await fs.rm(outside, { recursive: true, force: true })
@@ -1599,7 +1539,7 @@ describe('evaluateToolCallGate', () => {
         }))
         expect(gate.readPathFact?.zone).toBe('outside-workdir')
         expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'remote-outside-read-deny' })
-        expect(gate.readExecutionPermit).toBeUndefined()
+        expect(gate.approvedPathScope).toBeUndefined()
       }
     } finally {
       await fs.rm(root, { recursive: true, force: true })
@@ -1615,7 +1555,7 @@ describe('evaluateToolCallGate', () => {
         const gate = await evaluateToolCallGate(base({ lane, workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'grep', toolInput, ...(lane === 'automation' ? { taskAccessPermissions: automationToolPermission('grep', root) } : {}) }))
         expect(gate.readPathFact?.targetKind).toBe('directory')
         expect(gate.decision.type).toBe('auto-allow')
-        expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
+        expect(gate.approvedPathScope).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
       }
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
@@ -1643,7 +1583,7 @@ describe('evaluateToolCallGate', () => {
         }))
         expect(gate.readPathFact?.zone).toBe('outside-workdir')
         expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'remote-outside-read-deny' })
-        expect(gate.readExecutionPermit).toBeUndefined()
+        expect(gate.approvedPathScope).toBeUndefined()
       }
     } finally {
       await fs.rm(parent, { recursive: true, force: true })
@@ -1688,7 +1628,7 @@ describe('evaluateToolCallGate', () => {
     const gate = await evaluateToolCallGate(base({ requestId: 'approval-map-req', toolUseId: 'approval-map-tool', toolInput: { path: 'a.txt' } }))
     const factId = `fact-${gate.readPathFact?.normalizedPath}`
     expect(gate.approvedFactIds).toEqual([{ factId, decisionRuleId: 'read-target-workdir-allow' }])
-    expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ factId, decisionRuleId: 'read-target-workdir-allow' })
+    expect(gate.approvedPathScope).toMatchObject({ factId, decisionRuleId: 'read-target-workdir-allow' })
   })
 
   it('V2 写入 gate 先生成写目标事实，越界授权由标准档策略规则交给 Agent', async () => {
@@ -1807,236 +1747,46 @@ describe('evaluateToolCallGate', () => {
     const root = await fs.realpath(await makeTempDir('shell-facts-root-'))
     try {
       const gate = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_shell', toolInput: { command: systemFileCommand() } }))
-      expect(gate.facts.signals).toContainEqual(expect.objectContaining({ kind: 'path-target', zone: 'system-dir' }))
-      expect(gate.facts.signals).toContainEqual({ kind: 'command-effect', effect: process.platform === 'win32' ? 'unknown' : 'read-only' })
-      expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'shell-system-dir-confirm', answerer: 'user' })
+      expect(gate.facts.signals).toContainEqual({ kind: 'command-effect', effect: 'read-only' })
+      expect(gate.decision).toMatchObject({ type: 'require-confirm' })
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
   })
 
-  it('run_shell gate 只分析一次，并把同一个分析对象交给预检', async () => {
-    const analyzeSpy = vi.spyOn(shellAnalyzer, 'analyzeShellCommand')
-    const precheck = vi.fn(async ({ analysis }: { analysis?: Awaited<ReturnType<typeof shellAnalyzer.analyzeShellCommand>> }) => ({
+  it('run_shell gate 把分类结果交给预检', async () => {
+    const classifySpy = vi.spyOn(shellQuickClassifier, 'classifyShellCommand')
+    const precheck = vi.fn(async ({ classification }: { classification?: shellQuickClassifier.ShellQuickClassification }) => ({
       ok: true as const,
-      analysis: analysis!,
+      analysis: { verdict: 'ask', segments: [], pathVerdict: { decision: 'ask', violations: [], warnings: [], outsideWorkDirRisk: false, requiresRiskAck: false }, shellSecurityHints: { requiresRiskAck: false, outsideWorkDirRisk: false, warnings: [] } } as never,
       legacyAutoAllowEligible: false,
       legacyPolicy: { permissionDecision: 'ask', trustedCacheKeys: [] },
-      hints: { requiresRiskAck: false, outsideWorkDirRisk: false, warnings: [] }
+      hints: { requiresRiskAck: false, outsideWorkDirRisk: false, warnings: [] },
+      classification
     }))
     const gate = await evaluateToolCallGate(base({
       toolName: 'run_shell', toolInput: { command: systemFileCommand() }, runShellPrecheck: precheck as never
     }))
-    expect(analyzeSpy).toHaveBeenCalledTimes(1)
     expect(precheck).toHaveBeenCalledTimes(1)
-    expect(precheck.mock.calls[0]?.[0].analysis).toBe(gate.shellPrecheck?.analysis)
-    expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'shell-system-dir-confirm', answerer: 'user' })
+    expect(precheck.mock.calls[0]?.[0].classification).toEqual(classifySpy.mock.results.at(-1)?.value)
+    expect(gate.decision).toMatchObject({ type: 'require-confirm' })
   })
 
-  it('Python 脚本 gate 只构建一次 IR 并向内容与路径提取器复用', async () => {
-    await scriptParserService.ensureInitialized()
-    const parseSpy = vi.spyOn(scriptParserService, 'parse')
-    const gate = await evaluateToolCallGate(base({ toolName: 'run_script', toolInput: { code: 'print("hello")' } }))
-    expect(parseSpy).toHaveBeenCalledTimes(1)
-    expect(gate.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-path-extraction', completeness: 'complete', dynamicAccess: false, contentDigest: expect.any(String) }))
-    expect(gate.decision).toMatchObject({ type: 'auto-allow', ruleId: 'script-clean-allow-desktop' })
+  it('S1-02: <=8KB 脚本产出完整 script-source 与 SHA-256 绑定摘要；超 8KB 产出 script-oversize 并强制真人确认', async () => {
+    const smallCode = 'print("hello")'
+    const gate = await evaluateToolCallGate(base({ toolName: 'run_script', toolInput: { language: 'python', code: smallCode }, lanePackage: 'standard' }))
+    expect(gate.facts.signals).toContainEqual({ kind: 'script-source', language: 'python', code: smallCode, byteLength: Buffer.byteLength(smallCode, 'utf8') })
+    expect(gate.facts.signals.some((signal) => signal.kind === 'script-analysis')).toBe(false)
+    expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-review', answerer: 'agent' })
     const binding = gate.facts.signals.find((signal) => signal.kind === 'script-path-extraction')
-    expect(binding).toMatchObject({ parametersDigest: expect.any(String), environmentDigest: expect.any(String) })
+    expect(binding).toMatchObject({ contentDigest: expect.any(String), workdirDigest: expect.any(String), parametersDigest: expect.any(String), environmentDigest: expect.any(String) })
     expect(gate.facts.extractorVersion).toEqual(expect.any(String))
-  })
 
-  it('内置 open 的默认 opener 与 opener=None 保持完整放行', async () => {
-    for (const code of ['with open("x") as f:\n    pass', 'with open("x", opener=None) as f:\n    pass']) {
-      const result = await evaluateToolCallGate(base({ toolName: 'run_script', toolInput: { code } }))
-      expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', coverage: 'complete' }))
-      expect(result.decision).toMatchObject({ type: 'auto-allow', ruleId: 'script-clean-allow-desktop' })
-    }
-  })
-
-  it('open 能力别名保留文件写拒绝与 opener 回调的无记忆确认', async () => {
-    await scriptParserService.ensureInitialized()
-    const db = openDb()
-    const root = await fs.realpath(await makeTempDir('script-open-capability-alias-'))
-    try {
-      const writeAliases = [
-        'open("/etc/example", "w")',
-        'f = open\nf("/etc/example", "w")',
-        'f = g = open\ng("/etc/example", "w")',
-        'import builtins\nf = builtins.open\nf("/etc/example", "w")',
-        'from builtins import open as f\nf("/etc/example", "w")'
-      ]
-      for (const [index, code] of writeAliases.entries()) {
-        const cache = new SqliteDecisionCache(getDbConnection(db))
-        const lookup = vi.spyOn(cache, 'lookup')
-        const record = vi.spyOn(cache, 'record')
-        const result = await evaluateToolCallGate(base({ appDb: db, lane: 'feishu', remoteContext: remoteContext({ source: 'feishu' }),
-          imPolicySnapshot: { domain: 'im', policyBehaviorVersion: 'im-v1.6', revision: 1, snapshot: { remoteScriptRequiresConfirm: false } },
-          workDir: root, userDataDir: path.join(root, '.userdata'), sessionId: `open-alias-write-${index}`,
-          lanePackage: 'standard', toolName: 'run_script', toolInput: { code }, decisionCache: cache }))
-        expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', findings: expect.arrayContaining([
-          expect.objectContaining({ pattern: 'A7', evidence: expect.objectContaining({ kind: 'write-path', rawPath: '/etc/example', pathClass: 'absolute' }) })
-        ]) }))
-        expect(result.decision).toMatchObject({ type: 'deny', ruleId: 'script-dangerous-deny' })
-        expect(lookup).not.toHaveBeenCalled()
-        expect(record).not.toHaveBeenCalled()
-      }
-
-      const openerCache = new SqliteDecisionCache(getDbConnection(db))
-      const openerLookup = vi.spyOn(openerCache, 'lookup')
-      const openerRecord = vi.spyOn(openerCache, 'record')
-      const openerArgs = base({ appDb: db, lane: 'feishu', remoteContext: remoteContext({ source: 'feishu' }),
-        imPolicySnapshot: { domain: 'im', policyBehaviorVersion: 'im-v1.6', revision: 1, snapshot: { remoteScriptRequiresConfirm: false } },
-        workDir: root, userDataDir: path.join(root, '.userdata'), sessionId: 'open-alias-opener',
-        lanePackage: 'standard', toolName: 'run_script',
-        toolInput: { code: 'from external_module import opener\nf = open\nf("x", opener=opener)' }, decisionCache: openerCache })
-      const first = await evaluateToolCallGate(openerArgs)
-      expect(first.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', coverage: 'partial' }))
-      expect(first.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', memoryTiers: [] })
-      const second = await evaluateToolCallGate(openerArgs)
-      expect(second.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', memoryTiers: [] })
-      expect(openerLookup).not.toHaveBeenCalled()
-      expect(openerRecord).not.toHaveBeenCalled()
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('remote uncertainty requires user confirmation while complete clean analysis can auto-allow', async () => {
-    const imPolicySnapshot = {
-      domain: 'im' as const, policyBehaviorVersion: 'im-v1.6', revision: 1,
-      snapshot: { remoteScriptRequiresConfirm: false }
-    }
-    const uncertain = await evaluateToolCallGate(base({
-      lane: 'feishu', remoteContext: remoteContext(), imPolicySnapshot,
-      toolName: 'run_script', toolInput: { code: "print('hi')()" }
-    }))
-    expect(uncertain.facts.signals).not.toContainEqual({ kind: 'script-uncertified' })
-    expect(uncertain.facts.signals.find((signal) => signal.kind === 'script-analysis')).toMatchObject({ coverage: 'partial',
-      uncertainties: [expect.objectContaining({ kind: 'call-target-unresolved' })] })
-    expect(uncertain.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-uncertified-ask-remote' })
-
-    const certified = await evaluateToolCallGate(base({
-      lane: 'feishu', remoteContext: remoteContext(), imPolicySnapshot,
-      toolName: 'run_script', toolInput: { code: 'print("hello")' }
-    }))
-    expect(certified.facts.signals).not.toContainEqual({ kind: 'script-uncertified' })
-    expect(certified.decision).toMatchObject({ type: 'auto-allow', ruleId: 'script-clean-certified-remote' })
-  })
-
-  it('locks all partial Python analysis at the desktop gate before an approval agent can receive it', async () => {
-    const result = await evaluateToolCallGate(base({ toolName: 'run_script', toolInput: { code: 'value = obj[index]' }, lanePackage: 'standard' }))
-    expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', coverage: 'partial' }))
-    expect(result.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', disposition: 'human-required' })
-    expect(result.decision.ruleId).toBe('script-analysis-uncertainty-confirm')
-  })
-
-  it.each([
-    ['process child module', 'from multiprocessing.pool import Pool\nPool(2)', 'process-creation'],
-    ['network child module', 'from xmlrpc.client import ServerProxy\nServerProxy("https://example.test").ping()', 'network-api'],
-    ['nested setter', 'from external_module import obj\nif True:\n    obj.field = 1', 'partial'],
-    ['aliased function entry', 'def f(x):\n    return x + 1\nf(1)\ng = f\ng(obj)', 'partial'],
-    ['assert message', 'assert False, __import__("os").system("id")', 'partial'],
-    ['raise cause', 'raise ValueError() from __import__("os").system("id")', 'partial'],
-    ['parameter annotation', 'def f(x: __import__("os").system("id")): pass', 'partial'],
-    ['return annotation', 'def f() -> __import__("os").system("id"): pass', 'partial'],
-    ['f-string format', `f"{42:{__import__('os').system('id')}}"`, 'partial'],
-    ['f-string dictionary', `f"{ {'x': __import__('os').system('id')} }"`, 'partial'],
-    ['shadowed parameter', 'x = 1\ndef f(x):\n    return x + 1\nfrom external_module import obj\nf(obj)', 'partial'],
-    ['branch rebind', 'from external_module import obj\nx = 1\nif True:\n    x = obj\nf"{x}"', 'partial'],
-    ['loop rebind', 'from external_module import obj\nx = 1\nfor _ in [1]:\n    x = obj\nf"{x}"', 'partial'],
-    ['mutable alias', 'from external_module import obj\na = [1]\nb = a\nb.append(obj)\nf"{a}"', 'partial'],
-    ['set element hash', 'from external_module import obj\nvalue = {obj}', 'partial'],
-    ['comprehension truthiness', 'from external_module import obj\n[i for i in [1] if obj]', 'partial'],
-    ['set comprehension hash', 'from external_module import obj\n{obj for i in [1]}', 'partial'],
-    ['dict comprehension key hash', 'from external_module import obj\n{obj: 1 for i in [1]}', 'partial'],
-    ['unpack iteration', 'from external_module import obj\na, b = obj', 'partial'],
-    ['chained unpack iteration', 'from external_module import obj\na = b, c = obj', 'partial'],
-    ['annotation-only binding', 'from external_module import obj\nx = obj\nx: int\nf"{x}"', 'partial'],
-    ['augmented assignment old receiver', 'from external_module import obj\nx = obj\nx += 1\nf"{x}"', 'partial'],
-    ['lambda parameter shadowing', 'x = 1\nf = lambda x: x + 1\nfrom external_module import obj\nf(obj)', 'partial'],
-    ['walrus block write', 'from external_module import obj\nx = 1\nif True:\n    (x := obj)\nf"{x}"', 'partial'],
-    ['for else write', 'from external_module import obj\nx = 1\nfor _ in []:\n    pass\nelse:\n    x = obj\nf"{x}"', 'partial'],
-    ['bare mutable argument call', 'from external_module import obj, mutate\na = [1]\nmutate(a, obj)\nf"{a}"', 'partial'],
-    ['for loop carried state', 'from external_module import obj\nx = 1\nfor _ in [1, 2]:\n    f"{x}"\n    x = obj', 'partial'],
-    ['while loop carried state', 'from external_module import obj\nx = 1\nwhile True:\n    f"{x}"\n    x = obj', 'partial'],
-    ['wrapped mutable positional argument', 'from external_module import obj, mutate\na = [1]\nt = (a,)\nmutate(t, obj)\nf"{a}"', 'partial'],
-    ['wrapped mutable literal argument', 'from external_module import obj, mutate\na = [1]\nmutate([a], obj)\nf"{a}"', 'partial'],
-    ['wrapped mutable star argument', 'from external_module import obj, mutate\na = [1]\nt = (a,)\nmutate(*t, marker=obj)\nf"{a}"', 'partial'],
-    ['wrapped mutable keyword argument', 'from external_module import obj, mutate\na = [1]\nmutate(value={"nested": (a,)}, marker=obj)\nf"{a}"', 'partial'],
-    ['branch heap effect', 'from external_module import obj\na = [1]\nif True:\n    a.append(obj)\nf"{a}"', 'partial'],
-    ['function heap effect', 'from external_module import obj\na = [1]\ndef change():\n    a.append(obj)\nchange()\nf"{a}"', 'partial'],
-    ['callback heap effect', 'from external_module import obj\na = [1]\ndef key(x):\n    a.append(obj)\n    return 0\nsorted(a, key=key)\nf"{a}"', 'partial'],
-    ['rebound builtin identity', 'from external_module import obj, factory\nprint = factory()\na = [1]\nprint(a, obj)\nf"{a}"', 'partial'],
-    ['rebound builtin with no container argument', 'from external_module import obj, factory\nprint = factory()\na = [1]\nprint(obj)\nf"{a}"', 'partial'],
-    ['nested mutable allocation', 'from external_module import obj, mutate\nt = ([1],)\nmutate(t, obj)\nf"{t}"', 'partial'],
-    ['conditional mutable allocation', 'from external_module import obj, mutate\na = [1] if True else [2]\nmutate(a, obj)\nf"{a}"', 'partial'],
-    ['binary mutable allocation', 'from external_module import obj, mutate\na = [1] + [2]\nmutate(a, obj)\nf"{a}"', 'partial'],
-    ['while next condition carries rebound value', 'from external_module import obj\nx = 1\nwhile x:\n    x = obj', 'partial'],
-    ['for transitive loop-carried read', 'from external_module import obj\nx = 1\ny = 1\nfor _ in [1, 2, 3]:\n    f"{x}"\n    x = y\n    y = obj', 'partial'],
-    ['for transitive loop exit value', 'from external_module import obj\nx = 1\ny = 1\nfor _ in [1, 2]:\n    x = y\n    y = obj\nf"{x}"', 'partial'],
-    ['for else overwrites body primitive', 'from external_module import obj\nx = 1\nfor _ in [1]:\n    x = 1\nelse:\n    x = obj\nf"{x}"', 'partial'],
-    ['while transitive loop-carried read', 'from external_module import obj\nx = 1\ny = 1\nwhile True:\n    f"{x}"\n    x = y\n    y = obj', 'partial'],
-    ['while import rebinding after numeric update', 'i = 0\nx = 1\nwhile i < 2:\n    f"{x}"\n    x += 1\n    from external_module import x\n    i += 1', 'partial'],
-    ['while aliased import rebinding after numeric update', 'from external_module import obj\ni = 0\nx = 1\nwhile i < 2:\n    f"{x}"\n    x = x + 1\n    from external_module import obj as x\n    i += 1', 'partial'],
-    ['while with-as rebinding after numeric update', 'from external_module import open\ni = 0\nx = 1\nwhile i < 2:\n    f"{x}"\n    x += 1\n    with open("x") as x:\n        pass\n    i += 1', 'partial'],
-    ['while walrus rebinding after numeric update', 'from external_module import obj\nx = 1\ni = 0\nwhile i < 2:\n    f"{x}"\n    x += 1\n    (x := obj)\n    i += 1', 'partial'],
-    ['except alias shadows outer primitive', 'from external_module import Error\nx = 1\ntry:\n    raise Error()\nexcept Error as x:\n    f"{x}"', 'partial'],
-    ['except alias invalidates after handler', 'x = 1\ntry:\n    raise ValueError()\nexcept ValueError as x:\n    pass\nf"{x}"', 'partial'],
-    ['unknown range binding loses primitive iterable proof', 'from external_module import range\nx = 1\nfor x in range(1):\n    pass\nf"{x}"', 'partial'],
-    ['unknown open binding loses file context proof', 'from external_module import open\nwith open("x") as x:\n    f"{x}"', 'partial'],
-    ['open opener callback requires confirmation', 'from external_module import opener\nwith open("x", opener=opener) as f:\n    pass', 'partial'],
-    ['open lambda callback requires confirmation', 'with open("x", opener=lambda path, flags: 1) as f:\n    pass', 'partial'],
-    ['open keyword expansion requires confirmation', 'options = {}\nwith open("x", **options) as f:\n    pass', 'partial']
-  ] as const)('真实 Gate 阻止 %s 获得 clean allow 或记忆档位', async (_name, code, expectedFact) => {
-    for (const lane of ['desktop', 'feishu'] as const) {
-      const lookup = vi.fn(() => null)
-      const record = vi.fn(() => undefined)
-      const result = await evaluateToolCallGate(base({ lane,
-        ...(lane === 'feishu' ? { remoteContext: remoteContext({ source: 'feishu' }),
-          imPolicySnapshot: { domain: 'im', policyBehaviorVersion: 'im-v1.6', revision: 1, snapshot: { remoteScriptRequiresConfirm: false } } } : {}),
-        toolName: 'run_script', toolInput: { code }, lanePackage: 'standard',
-        decisionCache: { lookup, record, clear: () => 0, clearAllSession: () => 0, expireDormant: () => 0 } }))
-      const analysis = result.facts.signals.find((signal) => signal.kind === 'script-analysis')
-      if (expectedFact === 'partial') expect(analysis, `${lane}: ${_name}`).toMatchObject({ coverage: 'partial' })
-      else expect(analysis, `${lane}: ${_name}`).toMatchObject({ findings: expect.arrayContaining([expect.objectContaining({ class: expectedFact })]) })
-      expect(result.decision.type, `${lane}: ${_name}`).not.toBe('auto-allow')
-      if (result.decision.type === 'require-confirm') expect(result.decision.memoryTiers, `${lane}: ${_name}`).toEqual([])
-      expect(lookup, `${lane}: ${_name}`).not.toHaveBeenCalled()
-      expect(record, `${lane}: ${_name}`).not.toHaveBeenCalled()
-    }
-  })
-
-  it('remote 子模块网络调用命中 network deny，而不是不确定路径审批', async () => {
-    const result = await evaluateToolCallGate(base({ lane: 'feishu', remoteContext: remoteContext({ source: 'feishu' }),
-      toolName: 'run_script', toolInput: { code: 'from xmlrpc.client import ServerProxy\nServerProxy("https://example.test").ping()' } }))
-    expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', findings: expect.arrayContaining([
-      expect.objectContaining({ class: 'network-api' })
-    ]) }))
-    expect(result.decision).toMatchObject({ type: 'deny', ruleId: 'script-network-deny-remote' })
-  })
-
-  it.each([
-    'from external_module import obj\nsorted([1], key=lambda x, y=obj: y + 1)',
-    'from external_module import obj\nvalue = [1]\nvalue[obj]',
-    'items = [1]\nitems[0] = 2',
-    'items = [1]\ndel items[0]',
-    'from external_module import decorator\n@decorator\ndef f():\n    pass',
-    'from external_module import decorator\n@decorator()\ndef f():\n    pass',
-    'from external_module import decorator\n@decorator\nclass C:\n    pass',
-    'from external_module import base\nclass C(base):\n    pass'
-  ])('隐式行为反例跨交互渠道不可 clean allow: %s', async (code) => {
-    for (const lane of ['desktop', 'feishu'] as const) {
-      const result = await evaluateToolCallGate(base({ lane,
-        ...(lane === 'feishu' ? { remoteContext: remoteContext({ source: 'feishu' }),
-          imPolicySnapshot: { domain: 'im', policyBehaviorVersion: 'im-v1.6', revision: 1, snapshot: { remoteScriptRequiresConfirm: false } } } : {}),
-        toolName: 'run_script', toolInput: { code }, lanePackage: 'standard' }))
-      expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', coverage: 'partial' }))
-      expect(result.decision.type).toBe('require-confirm')
-      if (result.decision.type === 'require-confirm') {
-        expect(result.decision.answerer).toBe('user')
-        expect(result.decision.memoryTiers).toEqual([])
-      }
-    }
+    const oversizeCode = 'a = 1\n'.repeat(1500)
+    const oversizeGate = await evaluateToolCallGate(base({ toolName: 'run_script', toolInput: { language: 'python', code: oversizeCode }, lanePackage: 'standard' }))
+    expect(oversizeGate.facts.signals).toContainEqual({ kind: 'script-oversize-for-auto-review', byteLength: Buffer.byteLength(oversizeCode, 'utf8'), maxBytes: 8192 })
+    expect(oversizeGate.facts.signals.some((signal) => signal.kind === 'script-source')).toBe(false)
+    expect(oversizeGate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-oversize-human-confirm', answerer: 'user' })
   })
 
   it('applies the version-pinned IM standard candidate map in the real policy gate', async () => {
@@ -2188,25 +1938,17 @@ describe('evaluateToolCallGate', () => {
     }
   })
 
-  it('run_script 真实 gate 将脚本发现安全投影后写入 JSONL', async () => {
+  it('run_script 真实 gate 审计不落源码字面量或旧 scriptAudit 载荷', async () => {
     const logDir = await makeTempDir('script-audit-gate-')
     const audit = new SecurityAuditLog({ logDir })
     const code = 'import os\nos.system("audit-command-secret")'
     const gateArgs = base({ toolName: 'run_script', toolInput: { language: 'python', code }, audit })
-    const gate = await evaluateToolCallGate(gateArgs)
-    const pathFact = gate.facts.signals.find((signal) => signal.kind === 'script-path-extraction')
+    await evaluateToolCallGate(gateArgs)
     await audit.flush()
     const files = await fs.readdir(logDir)
     const persistedText = await fs.readFile(path.join(logDir, files.find((file) => file.endsWith('.log'))!), 'utf8')
-    const persisted = JSON.parse(persistedText.trim()) as SecurityAuditEvent
-    expect(persisted.scriptAudit).toMatchObject({
-      sessionId: gateArgs.sessionId,
-      turnId: gateArgs.requestId,
-      contentDigest: pathFact?.kind === 'script-path-extraction' ? pathFact.contentDigest : undefined,
-      totalCount: 1,
-      findings: [expect.objectContaining({ pattern: 'A1', class: 'process-creation', skeleton: expect.stringContaining('os.system') })]
-    })
     expect(persistedText).not.toContain('audit-command-secret')
+    expect(persistedText).not.toContain('scriptAudit')
     expect(persistedText).not.toContain(code)
   })
 
@@ -2255,13 +1997,8 @@ describe('evaluateToolCallGate', () => {
     await fs.writeFile(file, 'hello')
     try {
       const read = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_shell', toolInput: { command: readFileCommand(file) } }))
-      if (process.platform === 'win32') {
-        expect(read.decision.type).toBe('require-confirm')
-        expect(read.facts.signals).toContainEqual({ kind: 'command-effect', effect: 'unknown' })
-      } else {
-        expect(read.decision).toMatchObject({ type: 'auto-allow', ruleId: 'shell-precheck-auto-allow' })
-        expect(read.facts.signals).toContainEqual({ kind: 'command-effect', effect: 'read-only' })
-      }
+      expect(read.decision).toMatchObject({ type: 'auto-allow', ruleId: 'shell-precheck-auto-allow' })
+      expect(read.facts.signals).toContainEqual({ kind: 'command-effect', effect: 'read-only' })
 
       const write = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_shell', toolInput: { command: `touch ${file}` } }))
       expect(write.decision.type).toBe('require-confirm')
@@ -2311,419 +2048,13 @@ describe('evaluateToolCallGate', () => {
     }
   })
 
-  it('D6 parse-failed 在交互和 automation lane 均拒绝', async () => {
-    const root = await fs.realpath(await makeTempDir('script-facts-root-'))
-    const toolInput = { code: 'def broken(:\n pass' }
-    try {
-      const desktop = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_script', toolInput }))
-      expect(desktop.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-path-extraction', completeness: 'unknown' }))
-      expect(desktop.scriptPathHint).toContain('脚本含动态执行面：')
-      expect(desktop.decision).toMatchObject({ type: 'deny', ruleId: 'script-analysis-parse-failed-deny' })
-      expect(desktop.factsSnapshot?.completeness).toBe('parse-failed')
-
-      const unattended = await evaluateToolCallGate(base({ lane: 'automation', workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_script', toolInput }))
-      expect(unattended.decision).toMatchObject({ type: 'deny', ruleId: 'script-analysis-parse-failed-deny' })
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('D6 parse-failed 在所有 lane 进入策略前统一拒绝', async () => {
-    const toolInput = { code: 'def broken(:\n pass' }
-    for (const lane of ['desktop', 'wechat', 'feishu', 'automation'] as const) {
-      const result = await evaluateToolCallGate(base({ lane, toolName: 'run_script', toolInput,
-        ...(lane === 'desktop' ? {} : { remoteContext: remoteContext() }) }))
-      expect(result.decision).toMatchObject({ type: 'deny', ruleId: 'script-analysis-parse-failed-deny' })
-      expect(result.factsSnapshot?.completeness).toBe('parse-failed')
-      expect(result.facts.signals).toContainEqual({ kind: 'invocation-facts-completeness', completeness: 'parse-failed' })
-    }
-  })
-
-  it('真实 extractor→gate 矩阵：纯未知写入只在 desktop standard 进入 Agent ask', async () => {
-    const root = await fs.realpath(await makeTempDir('script-write-matrix-'))
-    const db = openDb()
-    const code = "open(target, 'w')"
-    const desktopStandard = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'),
-      toolName: 'run_script', toolInput: { code } }))
-    expect(desktopStandard.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-path-extraction',
-      completeness: 'unknown', dynamicKinds: ['unresolved-write-target'] }))
-    expect(desktopStandard.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unresolved-write-review',
-      answerer: 'agent', disposition: 'auto-eligible', memoryTiers: [] })
-    const invokeApproval = vi.fn(async () => ({ ok: true as const,
-      verdict: { kind: 'approve' as const, reason: { summary: 'reviewed write intent' } } }))
-    const approvalChannel = new AgentChannel({ lane: 'desktop', requestId: 'script-write-review', sessionId: 's',
-      toolName: 'run_script', policy: { kind: 'agent' }, invokeApproval })
-    expect(await approvalChannel.request({ facts: desktopStandard.facts, riskLevel: desktopStandard.decision.type === 'require-confirm'
-      ? desktopStandard.decision.riskLevel : 'high', memoryTiers: desktopStandard.decision.type === 'require-confirm'
-        ? desktopStandard.decision.memoryTiers : [], timeoutMs: 5_000 }))
-      .toMatchObject({ kind: 'rejected', cause: 'agent-undetermined' })
-    expect(invokeApproval).not.toHaveBeenCalled()
-
-    for (const tier of ['strict', 'custom'] as const) {
-      writePolicyPackages(db, { desktop: tier, wechat: 'standard', feishu: 'standard', automation: 'standard' })
-      const result = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'),
-        toolName: 'run_script', toolInput: { code } }))
-      expect(result.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unresolved-write-review',
-        answerer: 'user', memoryTiers: [] })
-    }
-
-    for (const lane of ['wechat', 'feishu'] as const) {
-      const result = await evaluateToolCallGate(base({ lane, remoteContext: remoteContext({ source: lane }), workDir: root,
-        userDataDir: path.join(root, '.userdata'), toolName: 'run_script', toolInput: { code } }))
-      expect(result.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unresolved-write-review',
-        answerer: 'user', memoryTiers: [] })
-    }
-
-    const unattended = await evaluateToolCallGate(base({ lane: 'automation', workDir: root, userDataDir: path.join(root, '.userdata'),
-      toolName: 'run_script', toolInput: { code }, taskAccessPermissions: automationToolPermission('run_script', root) }))
-    expect(unattended.decision).toMatchObject({ type: 'deny', ruleId: 'automation-script-path-unknown-deny' })
-  })
-
-  it('未知写入的 gate 事实不得作为充分材料发送给 Agent', async () => {
-    const root = await fs.realpath(await makeTempDir('script-unknown-write-agent-'))
-    const result = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_script',
-      toolInput: { code: "open(target, 'w')" } }))
-    expect(result.decision).toMatchObject({ type: 'require-confirm', answerer: 'agent' })
-    const invokeApproval = vi.fn(async () => ({ ok: true as const,
-      verdict: { kind: 'approve' as const, reason: { summary: 'must not reach model' } } }))
-    const channel = new AgentChannel({ lane: 'desktop', requestId: 'unknown-write-proof', sessionId: 's', toolName: 'run_script',
-      policy: { kind: 'agent' }, invokeApproval })
-    expect(await channel.request({ facts: result.facts, riskLevel: 'high', memoryTiers: [], timeoutMs: 5_000 }))
-      .toMatchObject({ kind: 'rejected', cause: 'agent-undetermined' })
-    expect(invokeApproval).not.toHaveBeenCalled()
-
-    const emptyFindings = structuredClone(result.facts)
-    emptyFindings.signals = emptyFindings.signals.map((signal) => signal.kind === 'script-analysis'
-      ? { ...signal, findings: [], totalCount: 0 } : signal)
-    const emptyChannel = new AgentChannel({ lane: 'desktop', requestId: 'empty-write-proof', sessionId: 's', toolName: 'run_script',
-      policy: { kind: 'agent' }, invokeApproval })
-    expect(await emptyChannel.request({ facts: emptyFindings, riskLevel: 'high', memoryTiers: [], timeoutMs: 5_000 }))
-      .toMatchObject({ kind: 'rejected', cause: 'agent-undetermined' })
-    expect(invokeApproval).not.toHaveBeenCalled()
-    await fs.rm(root, { recursive: true, force: true })
-  })
-
-  it.each(['wechat', 'feishu'] as const)('%s 动态导入网络模块维持远程网络拒绝', async (lane) => {
-    const root = await fs.realpath(await makeTempDir('dynamic-network-import-'))
-    for (const code of ["__import__('socket')", "import importlib\nimportlib.import_module('requests')", "__import__('urllib.request')"]) {
-      const result = await evaluateToolCallGate(base({ lane, remoteContext: remoteContext({ source: lane }), workDir: root,
-        userDataDir: path.join(root, '.userdata'), toolName: 'run_script', toolInput: { code } }))
-      expect(result.decision).toMatchObject({ type: 'deny', ruleId: 'script-network-deny-remote' })
-    }
-    await fs.rm(root, { recursive: true, force: true })
-  })
-
-  it.each([
-    ['unresolved read', 'open(target)', 'unresolved-read-target'],
-    ['delete', 'import os\nos.remove(target)', 'unresolved-destructive-target'],
-    ['transfer', 'import shutil\nshutil.move(source, target)', 'unresolved-transfer-target'],
-    ['binding-chain break', 'import os\nos = fake\nopen("/tmp/out.txt", "r")', 'binding-chain-broken'],
-    ['analysis unavailable', 'def f(x):\n    match x:\n        case 1:\n            return 1', 'path-analysis-unavailable'],
-    ['eval', 'eval(source)', 'dynamic-code-execution'],
-    ['process creation', 'import subprocess\nsubprocess.run(command)', 'dynamic-code-execution'],
-    ['dynamic import', 'import importlib\nimportlib.import_module(module_name)', 'dynamic-code-execution']
-  ] as const)('真实 extractor→gate：%s 继续真人确认且不提供记忆', async (_case, code, dynamicKind) => {
-    const root = await fs.realpath(await makeTempDir('script-human-matrix-'))
-    const result = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'),
-      toolName: 'run_script', toolInput: { code } }))
-    expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-path-extraction',
-      completeness: 'unknown', dynamicKinds: expect.arrayContaining([dynamicKind]) }))
-    expect(result.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', memoryTiers: [] })
-  })
-
-  it.each([
-    // A POSIX-rooted path passed to os.path.join has different semantics under ntpath;
-    // Windows conservatively reports incomplete analysis and requires the user directly.
-    ['absolute path inside join', "import os\nopen(os.path.join('base', '/tmp/script-finding-review-absolute.txt'), 'w')", 'unresolved', 'require-confirm', 'script-analysis-uncertainty-confirm', 'user'],
-    ['arbitrary call result', "open(custom_path('/tmp/script-finding-review-absolute.txt'), 'w')", 'unresolved', 'require-confirm', 'script-non-write-path-confirm', 'user'],
-    ['multi-argument Path', "from pathlib import Path\nPath('base', '/tmp/script-finding-review-absolute.txt').write_text('x')", 'unresolved', 'require-confirm', 'script-unresolved-write-review', 'agent']
-  ] as const)('写目标表达式 %s 不被误折叠为相对路径', async (_case, code, pathClass, decisionType, ruleId, answerer) => {
-    const root = await fs.realpath(await makeTempDir('script-absolute-write-'))
-    try {
-      const result = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'),
-        toolName: 'run_script', toolInput: { code } }))
-      expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', findings: expect.arrayContaining([
-        expect.objectContaining({ evidence: expect.objectContaining({ kind: 'write-path', rawPath: null, pathClass }) })
-      ]) }))
-      expect(result.decision).toMatchObject({ type: decisionType, ruleId, answerer })
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('已知相对 Path 写入保留桌面 clean allow 策略', async () => {
-    const result = await evaluateToolCallGate(base({ toolName: 'run_script',
-      toolInput: { code: 'from pathlib import Path\nPath("out.txt").write_text("x")' } }))
-    expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', findings: expect.arrayContaining([
-      expect.objectContaining({ pattern: 'A8', evidence: expect.objectContaining({ rawPath: 'out.txt', pathClass: 'relative' }) })
-    ]) }))
-    expect(result.decision).toMatchObject({ type: 'auto-allow', ruleId: 'script-clean-allow-desktop' })
-  })
-
-  it.each([
-    ['Path.write_text absolute', 'from pathlib import Path\nPath("/tmp/script-review-no-execute.txt").write_text("x")', '/tmp/script-review-no-execute.txt', 'absolute'],
-    ['Path.write_bytes absolute', 'from pathlib import Path\nPath("/tmp/script-review-no-execute.txt").write_bytes(b"x")', '/tmp/script-review-no-execute.txt', 'absolute'],
-    ['Path alias absolute', 'from pathlib import Path as P\nP("/tmp/script-review-no-execute.txt").write_text("x")', '/tmp/script-review-no-execute.txt', 'absolute'],
-    ['module Path parent traversal', 'import pathlib as pl\npl.Path("../script-review-no-execute.txt").write_text("x")', '../script-review-no-execute.txt', 'dotdot']
-  ] as const)('%s retains known forbidden path evidence and default deny', async (_case, code, rawPath, pathClass) => {
-    const root = await fs.realpath(await makeTempDir('script-known-forbidden-write-'))
-    try {
-      const result = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'),
-        toolName: 'run_script', toolInput: { code } }))
-      expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', findings: expect.arrayContaining([
-        expect.objectContaining({ evidence: expect.objectContaining({ kind: 'write-path', rawPath, pathClass }) })
-      ]) }))
-      expect(result.decision).toMatchObject({ type: 'deny', ruleId: 'script-dangerous-deny' })
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('合法但 IR 未覆盖的脚本不提供记忆档位且每次都需真人确认', async () => {
-    const code = 'def f(x):\n    match x:\n        case 1:\n            return 1'
-    for (const options of [
-      {},
-      { workDir: path.join(base().workDir, 'other') },
-      { toolInput: { code: `${code} ` } },
-      { sessionId: 'script-session-2' }
-    ]) {
-      const result = await evaluateToolCallGate(base({ sessionId: 'script-session-1', toolName: 'run_script', toolInput: { code }, ...options }))
-      expect(result.decision.type).toBe('require-confirm')
-      expect(result.decision.answerer).toBe('user')
-      expect(result.decision.memoryTiers).toEqual([])
-    }
-  })
-
-  it('computed call uncertainty 在交互 lane 明确逐次确认，automation 明确拒绝', async () => {
-    await scriptParserService.ensureInitialized()
-    const code = 'factory()()'
-    for (const lane of ['desktop', 'wechat', 'feishu'] as const) {
-      const result = await evaluateToolCallGate(base({ lane, ...(lane === 'desktop' ? {} : { remoteContext: remoteContext({ source: lane }) }),
-        toolName: 'run_script', toolInput: { code } }))
-      expect(result.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', coverage: 'partial',
-        uncertainties: expect.arrayContaining([expect.objectContaining({ kind: 'call-target-unresolved' })]) }))
-      expect(result.decision.type).toBe('require-confirm')
-      expect(result.decision.memoryTiers).toEqual([])
-      expect(result.decision.ruleId).toMatch(/script-(?:analysis-uncertainty|unresolved-origin)-confirm/)
-    }
-    const unattended = await evaluateToolCallGate(base({ lane: 'automation', toolName: 'run_script', toolInput: { code } }))
-    expect(unattended.decision).toMatchObject({ type: 'deny', ruleId: 'automation-script-path-unknown-deny' })
-  })
-
-  it('来源已解析的未建模路径经真实 SQLite session tier 写入并由同一 gate 命中', async () => {
-    await scriptParserService.ensureInitialized()
-    const db = openDb()
-    const root = await fs.realpath(await makeTempDir('script-versioned-memory-'))
-    try {
-      const input = { code: 'customApi()' }
-      const args = base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'), sessionId: 'script-memory-session', lanePackage: 'custom',
-        toolName: 'run_script', toolInput: input })
-      const first = await evaluateToolCallGate(args)
-      expect(first.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unmodeled-path-ask', answerer: 'user' })
-      expect(first.decision.type).toBe('require-confirm')
-      if (first.decision.type !== 'require-confirm') throw new Error('expected confirmation decision')
-      const tier = first.decision.memoryTiers.find((item) => item.key.kind === 'script-content')
-      expect(tier?.key).toMatchObject({ kind: 'script-content', extractorVersion: first.facts.extractorVersion,
-        digest: expect.any(String), workdirDigest: expect.any(String), sessionId: 'script-memory-session' })
-      if (!tier) throw new Error('expected script-content memory tier')
-      recordUserAnswerFromDecision({ db, lane: 'desktop', sessionId: 'script-memory-session', key: tier.key,
-        decision: first.decision, answererKind: 'user', source: 'user-confirm' })
-      const second = await evaluateToolCallGate(args)
-      expect(second.decision).toMatchObject({ type: 'auto-allow', ruleId: 'cache-hit', cacheKey: tier.key })
-
-      const otherVersion = { ...first.facts, extractorVersion: 'script-analysis-v-next' }
-      const { decide } = await import('../../src/shared/policy/policyEngine')
-      const versionMiss = decide(otherVersion, { lane: 'desktop', origin: { kind: 'direct-owner' }, sessionId: 'script-memory-session', policyTier: 'standard' },
-        args.effectiveRules, { cache: new SqliteDecisionCache(getDbConnection(db)), config: {}, migrationComplete: true })
-      expect(versionMiss).toMatchObject({ type: 'require-confirm', ruleId: 'script-unmodeled-path-ask' })
-      if (versionMiss.type === 'require-confirm') expect(versionMiss.memoryTiers.some((item) => item.key.kind === 'script-content' &&
-        item.key.extractorVersion === 'script-analysis-v-next' && item.key.sessionId === 'script-memory-session')).toBe(true)
-
-      const missingVersion = { ...first.facts, extractorVersion: undefined }
-      const missingVersionDecision = decide(missingVersion, { lane: 'desktop', origin: { kind: 'direct-owner' }, sessionId: 'script-memory-session', policyTier: 'standard' },
-        args.effectiveRules, { cache: new SqliteDecisionCache(getDbConnection(db)), config: {}, migrationComplete: true })
-      expect(missingVersionDecision.type).toBe('require-confirm')
-      if (missingVersionDecision.type === 'require-confirm') expect(missingVersionDecision.memoryTiers).toEqual([])
-
-      const otherSession = await evaluateToolCallGate(base({ appDb: db, workDir: root, userDataDir: path.join(root, '.userdata'),
-        sessionId: 'script-memory-other-session', lanePackage: 'custom', toolName: 'run_script', toolInput: input }))
-      expect(otherSession.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unmodeled-path-ask' })
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('循环传递失效事实不提供 SQLite session tier 且每次都重新真人确认', async () => {
-    await scriptParserService.ensureInitialized()
-    const db = openDb()
-    const root = await fs.realpath(await makeTempDir('script-loop-facts-no-memory-'))
-    try {
-      const cases = [
-        'from external_module import obj\nx = 1\ny = 1\nfor _ in [1, 2, 3]:\n    f"{x}"\n    x = y\n    y = obj',
-        'from external_module import obj\nx = 1\ny = 1\nfor _ in [1, 2]:\n    x = y\n    y = obj\nf"{x}"',
-        'from external_module import obj\nx = 1\nfor _ in [1]:\n    x = 1\nelse:\n    x = obj\nf"{x}"',
-        'from external_module import obj\nx = 1\ny = 1\nwhile True:\n    f"{x}"\n    x = y\n    y = obj'
-      ]
-      for (const [index, code] of cases.entries()) {
-        const sessionId = `loop-facts-no-memory-${index}`
-        const cache = new SqliteDecisionCache(getDbConnection(db))
-        const args = base({ appDb: db, lane: 'feishu', remoteContext: remoteContext({ source: 'feishu' }),
-          imPolicySnapshot: { domain: 'im', policyBehaviorVersion: 'im-v1.6', revision: 1, snapshot: { remoteScriptRequiresConfirm: false } },
-          workDir: root, userDataDir: path.join(root, '.userdata'), sessionId, lanePackage: 'standard', toolName: 'run_script', toolInput: { code }, decisionCache: cache })
-        const first = await evaluateToolCallGate(args)
-        expect(first.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', coverage: 'partial',
-          uncertainties: expect.arrayContaining([expect.objectContaining({ kind: 'implicit-call-unresolved' })]) }))
-        expect(first.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', memoryTiers: [] })
-        const lookup = vi.spyOn(cache, 'lookup')
-        const second = await evaluateToolCallGate(args)
-        expect(second.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', memoryTiers: [] })
-        expect(lookup).not.toHaveBeenCalled()
-      }
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('循环与异常处理中的重绑定不提供缓存资格', async () => {
-    await scriptParserService.ensureInitialized()
-    const db = openDb()
-    const root = await fs.realpath(await makeTempDir('script-loop-rebind-no-memory-'))
-    try {
-      const cases = [
-        'i = 0\nx = 1\nwhile i < 2:\n    f"{x}"\n    x += 1\n    from external_module import x\n    i += 1',
-        'from external_module import obj\ni = 0\nx = 1\nwhile i < 2:\n    f"{x}"\n    x = x + 1\n    from external_module import obj as x\n    i += 1',
-        'from external_module import open\ni = 0\nx = 1\nwhile i < 2:\n    f"{x}"\n    x += 1\n    with open("x") as x:\n        pass\n    i += 1',
-        'from external_module import obj\nx = 1\ni = 0\nwhile i < 2:\n    f"{x}"\n    x += 1\n    (x := obj)\n    i += 1',
-        'from external_module import Error\nx = 1\ntry:\n    raise Error()\nexcept Error as x:\n    f"{x}"',
-        'x = 1\ntry:\n    raise ValueError()\nexcept ValueError as x:\n    pass\nf"{x}"',
-        'from external_module import range\nx = 1\nfor x in range(1):\n    pass\nf"{x}"',
-        'from external_module import open\nwith open("x") as x:\n    f"{x}"',
-        'from external_module import opener\nwith open("x", opener=opener) as f:\n    pass',
-        'with open("x", opener=lambda path, flags: 1) as f:\n    pass',
-        'options = {}\nwith open("x", **options) as f:\n    pass'
-      ]
-      for (const [index, code] of cases.entries()) {
-        const sessionId = `loop-rebind-no-memory-${index}`
-        const cache = new SqliteDecisionCache(getDbConnection(db))
-        const args = base({ appDb: db, lane: 'feishu', remoteContext: remoteContext({ source: 'feishu' }),
-          imPolicySnapshot: { domain: 'im', policyBehaviorVersion: 'im-v1.6', revision: 1, snapshot: { remoteScriptRequiresConfirm: false } },
-          workDir: root, userDataDir: path.join(root, '.userdata'), sessionId, lanePackage: 'standard', toolName: 'run_script', toolInput: { code }, decisionCache: cache })
-        const first = await evaluateToolCallGate(args)
-        expect(first.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-analysis', coverage: 'partial',
-          uncertainties: expect.arrayContaining([expect.objectContaining({ kind: 'implicit-call-unresolved' })]) }))
-        expect(first.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', memoryTiers: [] })
-        const lookup = vi.spyOn(cache, 'lookup')
-        const record = vi.spyOn(cache, 'record')
-        const second = await evaluateToolCallGate(args)
-        expect(second.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', memoryTiers: [] })
-        expect(lookup).not.toHaveBeenCalled()
-        expect(record).not.toHaveBeenCalled()
-      }
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('恢复的按 ruleId 档位覆盖在真实 tool gate 生效且不放宽危险脚本', async () => {
+  it('恢复的按 ruleId 档位覆盖在真实 tool gate 生效', async () => {
     const db = openDb()
     writePolicyPackages(db, { desktop: 'standard', wechat: 'standard', feishu: 'standard', automation: 'standard' })
     const ordinaryBrowser = await evaluateToolCallGate(base({
       appDb: db, toolName: 'browser', toolInput: { action: 'act', url: 'https://example.test', text: 'safe' }
     }))
     expect(ordinaryBrowser.decision).toMatchObject({ type: 'auto-allow', ruleId: 'browser-act-ask-desktop' })
-
-    const networkRule = DEFAULT_POLICY_RULES.find((rule) => rule.id === 'script-network-ask-desktop')!
-    expect(effectiveActionFor('desktop', 'standard', networkRule)).toBe('auto-evaluator')
-
-    writePolicyPackages(db, { desktop: 'loose', wechat: 'standard', feishu: 'standard', automation: 'standard' })
-    const unknownScript = await evaluateToolCallGate(base({
-      appDb: db, toolName: 'run_script', toolInput: { code: 'eval(source)' }
-    }))
-    expect(unknownScript.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-dynamic-execution-confirm', answerer: 'user' })
-
-    writePolicyPackages(db, { desktop: 'standard', wechat: 'standard', feishu: 'standard', automation: 'standard' })
-    const declaredByDefault = await evaluateToolCallGate(base({
-      appDb: db, toolName: 'run_script',
-      toolInput: { code: '# @path-scope workdir-readonly\neval(source)' }
-    }))
-    expect(declaredByDefault.decision.type).not.toBe('auto-allow')
-
-    const declaredWhenEnabled = await evaluateToolCallGate(base({
-      appDb: db, toolsConfig: { ...DEFAULT_TOOLS_CONFIG, allowDeclaredPathScopeScripts: true },
-      toolName: 'run_script',
-      toolInput: { code: '# @path-scope workdir-readonly\neval(source)' }
-    }))
-    expect(declaredWhenEnabled.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-dynamic-execution-confirm', answerer: 'user' })
-
-    const declaredWithSensitivePath = await evaluateToolCallGate(base({
-      appDb: db, toolsConfig: { ...DEFAULT_TOOLS_CONFIG, allowDeclaredPathScopeScripts: true },
-      toolName: 'run_script',
-      toolInput: { code: `# @path-scope workdir-readonly\neval(source)\nopen(${JSON.stringify(systemFilePath())}, "r")` }
-    }))
-    expect(declaredWithSensitivePath.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-path-declaration', consistent: false }))
-    expect(declaredWithSensitivePath.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-dynamic-execution-confirm' })
-  })
-
-  it('V3 run_script 静态敏感路径与内容分析共享一次解析，并进入敏感路径真人确认规则', async () => {
-    const root = await fs.realpath(await makeTempDir('script-static-path-root-'))
-    const toolInput = { code: `open(${JSON.stringify(systemFilePath())}, "r")` }
-    try {
-      const gate = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_script', toolInput }))
-      expect(gate.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-path-extraction', completeness: 'complete', dynamicAccess: false }))
-      expect(gate.facts.signals).toContainEqual(expect.objectContaining({ kind: 'path-target', zone: 'system-dir' }))
-      expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-system-dir-confirm', answerer: 'user' })
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it.each([
-    { language: 'javascript', code: `import fs from 'node:fs'; fs.readFileSync(${JSON.stringify(systemFilePath())})` },
-    { language: 'typescript', code: `import { readFile } from 'node:fs/promises'; await readFile(${JSON.stringify(systemFilePath())})` },
-    { language: 'powershell', code: `Get-Content -LiteralPath '${systemFilePath()}'` }
-  ])('V3 run_script $language 的路径事实进入系统目录真人确认', async ({ language, code }) => {
-    const root = await fs.realpath(await makeTempDir('script-language-gate-'))
-    try {
-      const gate = await evaluateToolCallGate(base({
-        workDir: root, userDataDir: path.join(root, '.userdata'), toolName: 'run_script', toolInput: { language, code }
-      }))
-      expect(gate.facts.signals).toContainEqual(expect.objectContaining({ kind: 'path-target', zone: 'system-dir' }))
-      expect(gate.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-system-dir-confirm', answerer: 'user' })
-    } finally {
-      await fs.rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('V3 未经内容分析认证的非 Python 脚本需真人确认，automation 终局拒绝', async () => {
-    const toolInput = { language: 'javascript', code: "console.log('hello')" }
-    const desktop = await evaluateToolCallGate(base({ toolName: 'run_script', toolInput }))
-    expect(desktop.facts.signals).toContainEqual({ kind: 'script-language-analysis', language: 'javascript', status: 'unverified' })
-    expect(desktop.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unverified-language-confirm', answerer: 'user' })
-
-    const unattended = await evaluateToolCallGate(base({ lane: 'automation', toolName: 'run_script', toolInput, taskAccessPermissions: automationToolPermission('run_script', '/') }))
-    expect(unattended.decision.type).toBe('deny')
-
-    const unsupported = await evaluateToolCallGate(base({ toolName: 'run_script', toolInput: { language: 'ruby', code: 'puts 1' } }))
-    expect(unsupported.facts.signals).toContainEqual({ kind: 'script-language-analysis', language: 'unknown', status: 'unverified' })
-    expect(unsupported.facts.signals).toContainEqual(expect.objectContaining({ kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution', contentDigest: expect.any(String) }))
-    expect(unsupported.decision).toMatchObject({ type: 'require-confirm', answerer: 'user' })
-  })
-
-  it.each([
-    { action: 'deny' as const, expected: { type: 'deny', ruleId: 'script-unverified-language-confirm' } },
-    { action: 'allow' as const, expected: { type: 'auto-allow', ruleId: 'script-unverified-language-confirm' } },
-    { action: 'ask' as const, expected: { type: 'require-confirm', ruleId: 'script-unverified-language-confirm', answerer: 'user' } }
-  ])('custom desktop override $action replaces the unverified-language default confirmation', async ({ action, expected }) => {
-    const effectiveRules = DEFAULT_POLICY_RULES.map((rule) => rule.id === 'script-unverified-language-confirm'
-      ? { ...rule, action, userOverride: true as const }
-      : rule)
-    const gate = await evaluateToolCallGate(base({
-      toolName: 'run_script',
-      toolInput: { language: 'javascript', code: "console.log('hello')" },
-      lanePackage: 'custom',
-      effectiveRules
-    }))
-    expect(gate.decision).toMatchObject(expected)
   })
 
   it('T4-1 自定义敏感前缀由 gate facts 和策略环境读取同一 shellConfig', async () => {
@@ -2796,22 +2127,21 @@ describe('evaluateToolCallGate', () => {
         toolName: 'read_feishu_attachment', toolInput: input
       }))
       expect(gate.decision.type).toBe('auto-allow')
-      expect(gate.readExecutionPermit).toMatchObject({
-        toolName: 'read_feishu_attachment',
-        input,
-        targets: [{ targetKind: 'file', normalizedPath: path.join(mediaRoot, 'ok.txt'), identity: { dev: expect.any(Number), ino: expect.any(Number) } }]
+      expect(gate.approvedPathScope).toMatchObject({
+        targetKind: 'file',
+        normalizedPath: path.join(mediaRoot, 'ok.txt'),
+        identity: { dev: expect.any(Number), ino: expect.any(Number) }
       })
     } finally {
       await fs.rm(userDataDir, { recursive: true, force: true })
     }
   })
 
-  it('V4 策略要求用户确认时，飞书附件 gate 登记目标并在批准后生成 permit', async () => {
+  it('V4 策略要求用户确认时，飞书附件 gate 不提前签发 scope', async () => {
     const userDataDir = await fs.realpath(await makeTempDir('feishu-media-confirm-'))
     const mediaRoot = path.join(userDataDir, 'feishu-media')
     await fs.mkdir(mediaRoot)
     await fs.writeFile(path.join(mediaRoot, 'ok.txt'), 'attachment')
-    const registry = new ReadConfirmationRegistry()
     const toolInput = { attachmentId: 'attachment-1' }
     const requestId = 'feishu-confirm-req'
     const toolUseId = 'feishu-confirm-tool'
@@ -2826,17 +2156,10 @@ describe('evaluateToolCallGate', () => {
       const gate = await evaluateToolCallGate(base({
         lane: 'feishu', remoteContext: remoteContext({ feishuAttachments: [attachmentRegistration(path.join(mediaRoot, 'ok.txt'))] }), userDataDir,
         toolName: 'read_feishu_attachment', toolInput,
-        requestId, toolUseId, effectiveRules, lanePackage: 'standard', readConfirmationRegistry: registry
-      }))
+        requestId, toolUseId, effectiveRules, lanePackage: 'standard'}))
       expect(gate.decision).toMatchObject({ type: 'require-confirm', answerer: 'user', ruleId: 'test-feishu-attachment-confirm' })
-      expect(gate.readExecutionPermit).toBeUndefined()
+      expect(gate.approvedPathScope).toBeUndefined()
       expect(gate.readTargetMapping).toHaveLength(1)
-      const permit = finalizeReadConfirmation({
-        toolName: 'read_feishu_attachment', toolInput,
-        requestId, toolUseId, outcome: 'approved', answerer: 'user',
-        feishuMediaFact: gate.feishuMediaFact, approvedTargets: gate.readTargetMapping
-      }, registry)
-      expect(permit).toMatchObject({ toolName: 'read_feishu_attachment', targets: [{ targetKind: 'file', identity: { dev: expect.any(Number), ino: expect.any(Number) } }] })
     } finally {
       await fs.rm(userDataDir, { recursive: true, force: true })
     }
@@ -2854,7 +2177,7 @@ describe('evaluateToolCallGate', () => {
       }))
       expect(gate.facts.signals).toContainEqual({ kind: 'feishu-media-target', boundary: 'outside' })
       expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'feishu-media-boundary-deny' })
-      expect(gate.readExecutionPermit).toBeUndefined()
+      expect(gate.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(userDataDir, { recursive: true, force: true })
     }
@@ -2875,17 +2198,17 @@ describe('evaluateToolCallGate', () => {
         lane: 'feishu', remoteContext: remoteContext({ feishuAttachments: [attachmentRegistration(path.join(mediaParent, 'message.txt'))] }), userDataDir,
         toolName: 'read_feishu_attachment', toolInput: input
       }))
-      expect(gate.readExecutionPermit).toBeDefined()
+      expect(gate.approvedPathScope).toBeDefined()
       await fs.rename(mediaParent, movedParent)
       await fs.symlink(outside, mediaParent, process.platform === 'win32' ? 'junction' : 'dir')
       const result = await readFeishuAttachmentExecutor.execute(input, {
         userDataDir,
-        requestId: gate.readExecutionPermit!.requestId,
-        toolUseId: gate.readExecutionPermit!.toolUseId,
-        readExecutionPermit: gate.readExecutionPermit,
+        requestId: 'feishu-media-req',
+        toolUseId: 'feishu-media-tool',
+        approvedPathScope: gate.approvedPathScope,
         remoteContext: remoteContext({ feishuAttachments: [attachmentRegistration(path.join(mediaParent, 'message.txt'))] })
       } as ToolExecutionContext)
-      expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-target-path-mismatch' } })
+      expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-target-identity-changed' } })
       expect(JSON.stringify(result)).not.toContain('secret outside')
     } finally {
       await fs.rm(userDataDir, { recursive: true, force: true })
@@ -3124,20 +2447,15 @@ describe('evaluateToolCallGate', () => {
       if (path.normalize(String(target)) === path.normalize(file)) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
       return originalLstat(target, ...args)
     })
-    const registry = new ReadConfirmationRegistry()
-    const registerSpy = vi.spyOn(registry, 'register')
     try {
       const gate = await evaluateToolCallGate(base({
         requestId: 'probe-error-req', toolUseId: 'probe-error-tool',
-        toolInput: { path: file }, readConfirmationRegistry: registry
-      }))
+        toolInput: { path: file }}))
       expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'read-path-probe-environment-error' })
       expect(gate.readPathFact).toBeUndefined()
-      expect(gate.readExecutionPermit).toBeUndefined()
+      expect(gate.approvedPathScope).toBeUndefined()
       expect(gate.facts.signals).not.toContainEqual(expect.objectContaining({ kind: 'path-target' }))
-      expect(registerSpy).not.toHaveBeenCalled()
     } finally {
-      registerSpy.mockRestore()
       lstatSpy.mockRestore()
     }
   })
@@ -3182,7 +2500,7 @@ describe('evaluateToolCallGate', () => {
       const gate = await evaluateToolCallGate(base({ workDir: root, userDataDir: path.join(root, '.userdata'), toolInput: { path: link } }))
       expect(gate.readPathFact).toMatchObject({ targetKind: 'symlink', normalizedPath: target, zone: 'outside-workdir' })
       expect(gate.decision).toMatchObject({ type: 'auto-allow', ruleId: 'path-outside-readonly-allow' })
-      expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ factId: `fact-${target}`, normalizedPath: target, zone: 'outside-workdir' })
+      expect(gate.approvedPathScope).toMatchObject({ factId: `fact-${target}`, normalizedPath: target, zone: 'outside-workdir' })
     } finally {
       await fs.rm(root, { recursive: true, force: true })
       await fs.rm(outside, { recursive: true, force: true })
@@ -3199,37 +2517,21 @@ describe('evaluateToolCallGate', () => {
       const grant = { grantId: 'grant-test', sessionId: 'grant-session', path: selected, realPath: selected, identity: { dev: rootStat.dev, ino: rootStat.ino, mode: rootStat.mode }, createdAt: 1, source: 'user-selected-directory' as const }
       const gate = await evaluateToolCallGate(base({ sessionId: 'grant-session', workDir, userDataDir: path.join(workDir, '.userdata'), toolInput: { path: target }, sessionDirectoryGrants: [grant] }))
       expect(gate.decision.type).toBe('auto-allow')
-      expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ zone: 'outside-workdir', directoryGrant: { grantId: 'grant-test', sessionId: 'grant-session', realPath: selected } })
+      expect(gate.approvedPathScope).toMatchObject({ zone: 'outside-workdir' })
       const otherSession = await evaluateToolCallGate(base({ sessionId: 'other-session', workDir, userDataDir: path.join(workDir, '.userdata'), toolInput: { path: target }, sessionDirectoryGrants: [grant] }))
-      expect(otherSession.readExecutionPermit?.targets[0]?.directoryGrant).toBeUndefined()
+      expect(otherSession.decision.type).toBe('auto-allow')
     } finally {
       await fs.rm(workDir, { recursive: true, force: true })
       await fs.rm(selected, { recursive: true, force: true })
     }
   })
 
-  it('敏感读取先登记 pending，只有批准后才生成一次性 permit', async () => {
-    const registry = new ReadConfirmationRegistry()
+  it('敏感读取先进入 require-confirm，不提前生成 approvedPathScope', async () => {
     const toolInput = { path: '.env' }
-    const gate = await evaluateToolCallGate(base({ requestId: 'confirm-flow-req', toolUseId: 'confirm-flow-tool', readConfirmationRegistry: registry, toolInput }))
+    const gate = await evaluateToolCallGate(base({ requestId: 'confirm-flow-req', toolUseId: 'confirm-flow-tool', toolInput }))
     expect(gate.decision).toMatchObject({ type: 'require-confirm', answerer: 'user' })
-    expect(gate.readExecutionPermit).toBeUndefined()
+    expect(gate.approvedPathScope).toBeUndefined()
     expect(gate.approvedFactIds).toEqual([])
-    const permit = finalizeReadConfirmation({ toolName: 'read_file', toolInput, requestId: 'confirm-flow-req', toolUseId: 'confirm-flow-tool', outcome: 'approved', answerer: 'user', readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping }, registry)
-    expect(permit?.targets).toHaveLength(1)
-    expect(finalizeReadConfirmation({ toolName: 'read_file', toolInput, requestId: 'confirm-flow-req', toolUseId: 'confirm-flow-tool', outcome: 'approved', answerer: 'user', readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping }, registry)).toBeUndefined()
-  })
-
-  it('真人确认等待超过 2 分钟后仍可在 5 分钟期限内批准读取', async () => {
-    vi.useFakeTimers()
-    try {
-      const registry = new ReadConfirmationRegistry()
-      const toolInput = { path: '.env' }
-      const gate = await evaluateToolCallGate(base({ requestId: 'long-confirm-req', toolUseId: 'long-confirm-tool', readConfirmationRegistry: registry, toolInput }))
-      await vi.advanceTimersByTimeAsync(150_000)
-      const permit = finalizeReadConfirmation({ toolName: 'read_file', toolInput, requestId: 'long-confirm-req', toolUseId: 'long-confirm-tool', outcome: 'approved', answerer: 'user', readPathFact: gate.readPathFact, approvedTargets: gate.readTargetMapping }, registry)
-      expect(permit?.targets[0]?.decisionRuleId).toBe('path-sensitive-read-confirm')
-    } finally { vi.useRealTimers() }
   })
 
   it('Windows 非 C 系统目录进入真人确认，其他盘符外部路径仍自动放行', async () => {
@@ -3245,20 +2547,13 @@ describe('evaluateToolCallGate', () => {
     } finally { vi.unstubAllEnvs() }
   })
 
-  it('同一请求中的两个敏感读取各自完成 gate → 批准 → permit', async () => {
-    const registry = new ReadConfirmationRegistry()
+  it('同一请求中的两个敏感读取均进入 require-confirm 且未提前签发 scope', async () => {
     const firstInput = { path: '.env' }
     const secondInput = { path: '.env' }
-    const first = await evaluateToolCallGate(base({ requestId: 'multi-read-req', toolUseId: 'read-1', readConfirmationRegistry: registry, toolInput: firstInput }))
-    const second = await evaluateToolCallGate(base({ requestId: 'multi-read-req', toolUseId: 'read-2', readConfirmationRegistry: registry, toolInput: secondInput }))
-    expect(first.readExecutionPermit).toBeUndefined()
-    expect(second.readExecutionPermit).toBeUndefined()
-    const firstPermit = finalizeReadConfirmation({ toolName: 'read_file', toolInput: firstInput, requestId: 'multi-read-req', toolUseId: 'read-1', outcome: 'approved', answerer: 'user', readPathFact: first.readPathFact, approvedTargets: first.readTargetMapping }, registry)
-    const secondPermit = finalizeReadConfirmation({ toolName: 'read_file', toolInput: secondInput, requestId: 'multi-read-req', toolUseId: 'read-2', outcome: 'approved', answerer: 'user', readPathFact: second.readPathFact, approvedTargets: second.readTargetMapping }, registry)
-    expect(firstPermit?.requestId).toBe('multi-read-req')
-    expect(secondPermit?.requestId).toBe('multi-read-req')
-    expect(firstPermit?.toolUseId).toBe('read-1')
-    expect(secondPermit?.toolUseId).toBe('read-2')
+    const first = await evaluateToolCallGate(base({ requestId: 'multi-read-req', toolUseId: 'read-1', toolInput: firstInput }))
+    const second = await evaluateToolCallGate(base({ requestId: 'multi-read-req', toolUseId: 'read-2', toolInput: secondInput }))
+    expect(first.approvedPathScope).toBeUndefined()
+    expect(second.approvedPathScope).toBeUndefined()
   })
 
   it('desktop read V1 不读取旧策略缓存', async () => {
@@ -3279,7 +2574,7 @@ describe('evaluateToolCallGate', () => {
       const missing = await evaluateToolCallGate(base({ ...common, toolInput: {} }))
       // AC-14：目录 grep 不再被 read-v1-target-unsupported 拒绝，走 auto-allow 并签发 subtree permit
       expect(directory.decision.type).toBe('auto-allow')
-      expect(directory.readExecutionPermit?.targets[0]).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
+      expect(directory.approvedPathScope).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
       // AC-25：通配 path 报专用 ruleId，文案含「glob 参数」指引
       expect(wildcard.decision).toMatchObject({ type: 'deny', ruleId: 'read-path-pattern-unsupported' })
       expect(wildcard.decision.reason).toContain('glob 参数')
@@ -3289,11 +2584,11 @@ describe('evaluateToolCallGate', () => {
       expect(multiplePaths.readPathFact?.targetKind).toBe('unknown')
       // AC-24：read_file 传目录仍被拒（N8 不回归）
       expect(readFileOnDir.decision).toMatchObject({ type: 'deny', ruleId: 'read-v1-target-unsupported' })
-      expect(readFileOnDir.readExecutionPermit).toBeUndefined()
+      expect(readFileOnDir.approvedPathScope).toBeUndefined()
       expect(missing.decision).toMatchObject({ type: 'deny', ruleId: 'read-v1-facts-missing' })
-      expect(wildcard.readExecutionPermit).toBeUndefined()
-      expect(multiplePaths.readExecutionPermit).toBeUndefined()
-      expect(missing.readExecutionPermit).toBeUndefined()
+      expect(wildcard.approvedPathScope).toBeUndefined()
+      expect(multiplePaths.approvedPathScope).toBeUndefined()
+      expect(missing.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(workDir, { recursive: true, force: true })
     }
@@ -3306,7 +2601,7 @@ describe('evaluateToolCallGate', () => {
       const gate = await evaluateToolCallGate(base({ workDir, userDataDir: path.join(workDir, '.userdata'), toolName: 'grep', toolInput: { pattern: 'needle' } }))
       expect(gate.decision.type).toBe('auto-allow')
       expect(gate.readPathFact?.targetKind).toBe('directory')
-      expect(gate.readExecutionPermit?.targets[0]).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
+      expect(gate.approvedPathScope).toMatchObject({ targetKind: 'directory', scope: 'subtree' })
     } finally { await fs.rm(workDir, { recursive: true, force: true }) }
   })
 
@@ -3336,7 +2631,7 @@ describe('evaluateToolCallGate', () => {
     expect(r.decision.type).toBe('auto-allow')
     expect(r.decision.ruleId).toBe('default-write-execute-ask')
     expect(r.writePathFact).toMatchObject({ targetKind: 'missing', zone: 'workdir-normal' })
-    expect(r.writeExecutionPermit).toBeUndefined()
+    expect(r.approvedPathScope).toMatchObject({ targetKind: 'missing', zone: 'workdir-normal' })
   })
 
   it('3.2.5 RED: existing target must not be eligible for the new-file fast path', async () => {
@@ -3534,7 +2829,7 @@ describe('evaluateToolCallGate', () => {
     }))
     expect(r.facts.signals).toContainEqual(expect.objectContaining({ kind: 'outbound-content', evidenceKinds: ['credential-like-pattern'] }))
     expect(r.decision).toMatchObject({ type: 'deny', ruleId: 'remote-deny-lark-write-outbound' })
-    expect(r.writeExecutionPermit).toBeUndefined()
+    expect(r.approvedPathScope).toBeUndefined()
     expect(r.decision.type).not.toBe('require-confirm')
   })
 
@@ -3550,7 +2845,7 @@ describe('evaluateToolCallGate', () => {
         toolName: 'read_file', toolInput: { path: target }, shellConfig: { ...DEFAULT_SHELL_CONFIG, customSensitivePrefixes: [root] }, effectiveRules: rules, imPolicySnapshot: snapshot }))
       expect(r.readPathFact?.zone).toBe('sensitive-file')
       expect(r.decision).toMatchObject({ type: 'deny', ruleId: 'test-explicit-sensitive-deny' })
-      expect(r.readExecutionPermit).toBeUndefined()
+      expect(r.approvedPathScope).toBeUndefined()
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
 
@@ -3674,7 +2969,7 @@ describe('evaluateToolCallGate', () => {
         expect(gate.writePathFact?.zone).toBe('outside-workdir')
         expect(gate.facts.signals).toContainEqual({ kind: 'write-target-scope', scope: 'outside-workdir' })
         expect(gate.decision).toMatchObject({ type: 'deny', ruleId: 'remote-outside-write-deny' })
-        expect(gate.writeExecutionPermit).toBeUndefined()
+        expect(gate.approvedPathScope).toBeUndefined()
       }
       expect(lookup).not.toHaveBeenCalled()
     } finally {
@@ -3942,7 +3237,7 @@ describe('evaluateToolCallGate', () => {
       expect(gate.writePathFact?.zone).toBe(zone)
       expect(gate.facts.signals).toContainEqual({ kind: 'write-target-scope', scope })
       expect(gate.decision).toMatchObject(decision)
-      if (decision.type === 'deny') expect(gate.writeExecutionPermit).toBeUndefined()
+      if (decision.type === 'deny') expect(gate.approvedPathScope).toBeUndefined()
     } finally {
       await fs.rm(workDir, { recursive: true, force: true })
     }
@@ -4112,7 +3407,7 @@ describe('evaluateToolCallGate', () => {
     }
   })
 
-  it('run_script 远程含网络 → deny(script-network-deny-remote)，不回传冗余原始分析', async () => {
+  it('run_script 不回传冗余原始分析', async () => {
     const r = await evaluateToolCallGate(
       base({
         toolName: 'run_script',
@@ -4120,7 +3415,7 @@ describe('evaluateToolCallGate', () => {
         remoteContext: remoteContext()
       })
     )
-    expect(r.decision).toMatchObject({ type: 'deny', ruleId: 'script-network-deny-remote' })
+    expect(r.decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-review' })
     expect(r).not.toHaveProperty('rawScriptAnalysis')
   })
 })

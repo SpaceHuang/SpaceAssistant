@@ -1,9 +1,0 @@
-{
-  "id": "a15-os-system-alias",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A1",
-    "B5"
-  ],
-  "coverage": "complete"
-}

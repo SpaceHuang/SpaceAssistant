@@ -2,21 +2,17 @@ import { describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { PermitBinding } from '../../packages/agent-sdk/src/safetyPermit'
+import type { PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import type { ContentFacts, Decision } from '../../src/shared/confirmation/types'
 import { DEFAULT_TOOLS_CONFIG } from '../../src/shared/domainTypes'
 import { DEFAULT_POLICY_RULES } from '../../src/shared/policy/defaultRules'
 import { evaluateToolCallGate, type ToolCallGateArgs, type ToolCallGateResult } from './toolCallGate'
-import { ReadConfirmationRegistry } from './readConfirmationRegistry'
-import { finalizeReadConfirmation } from './readConfirmationFlow'
-import { readInputDigest } from './readExecutionPermit'
-import { validateWriteExecutionPermit } from './writeExecutionPermit'
-import { createAgentSdkRecheckPort, createAgentSdkSafetyPolicy, createAgentSdkStructuralPermitHandoff, createSafetyPolicyFromRecheck, markAgentSdkSafetyDecisionConfirmed } from './agentSdkSafetyPolicy'
+import { validateAutomationOutputWriteTarget } from '../pathSecurity'
+import { createAgentSdkSafetyPolicy, createAgentSdkStructuralPermitHandoff, markAgentSdkSafetyDecisionConfirmed } from './agentSdkSafetyPolicy'
 import { createWeChatOutboundRegisteredTools } from '../tools/wechatOutboundRegisteredTools'
 import { createRegisteredAgentTurnTools } from '../tools/registeredAgentTurnTools'
 import { TypedToolRegistry } from '../tools/plannedToolRegistry'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { DEFAULT_WECHAT_CONFIG } from '../../src/shared/wechatTypes'
 
 const binding: PermitBinding & { capability: { state: 'known-authorized'; id: string } } = {
@@ -524,7 +520,6 @@ describe('createAgentSdkSafetyPolicy', () => {
     const attachmentPath = path.join(mediaDir, 'brief.txt')
     await fs.mkdir(mediaDir, { recursive: true })
     await fs.writeFile(attachmentPath, 'approved')
-    const readConfirmationRegistry = new ReadConfirmationRegistry()
     const executionContext: Record<string, unknown> = {}
     const toolInput = { attachmentId: 'attachment-1' }
     const confirmedAttachmentRules = [...DEFAULT_POLICY_RULES, {
@@ -538,18 +533,13 @@ describe('createAgentSdkSafetyPolicy', () => {
       remoteContext: { source: 'feishu' as const, messageId: 'message-1', confirmPolicy: 'im_confirm' as const, feishuAttachments: [{ id: 'attachment-1', messageId: 'message-1', localPath: attachmentPath, fileName: 'brief.txt', mimeType: 'text/plain' }] },
       imPolicySnapshot: { domain: 'im' as const, policyBehaviorVersion: 'im-standard-v2', revision: 1, snapshot: { selectedPackage: 'standard' } },
       toolsConfig: DEFAULT_TOOLS_CONFIG, effectiveRules: confirmedAttachmentRules, lanePackage: 'standard', decisionCache: { lookup: () => null },
-      shellPrecheck: { touchTrustedCommand() {} }, audit: { record() {} }, readConfirmationRegistry
+      shellPrecheck: { touchTrustedCommand() {} }, audit: { record() {} }
     } as unknown as ToolCallGateArgs
     const policy = createAgentSdkSafetyPolicy({
       resolveGateArgs: async (current) => ({ ...gateArgs, phase: current.phase === 'recheck' ? 'recheck' : 'initial' }),
       evaluateGate: (args) => evaluateToolCallGate(args),
-      onConfirmed: (_binding, _result, args) => {
-        const permit = finalizeReadConfirmation({
-          toolName: args.toolName, toolInput: args.toolInput, requestId: 'feishu-request', toolUseId: 'feishu-tool',
-          outcome: 'approved', answerer: 'user', feishuMediaFact: _result.feishuMediaFact, approvedTargets: _result.readTargetMapping
-        }, readConfirmationRegistry)
-        if (permit) executionContext.readExecutionPermit = permit
-      }
+      // 与生产一致：结构化 permit 交接把确认后的 approvedPathScope 写入执行上下文
+      ...createAgentSdkStructuralPermitHandoff({ updateExecutionContext: (_call, update) => { update(executionContext) } })
     })
     const confirmedBinding = {
       ...binding, requestId: 'feishu-request', turnId: 'feishu-turn', invocationId: 'feishu-invocation', toolCallId: 'feishu-tool',
@@ -561,7 +551,7 @@ describe('createAgentSdkSafetyPolicy', () => {
       const initialDecision = await policy.evaluate(confirmedBinding)
       expect(initialDecision).toMatchObject({ kind: 'ask', answerer: 'user' })
       markAgentSdkSafetyDecisionConfirmed(policy, confirmedBinding)
-      expect(executionContext.readExecutionPermit).toMatchObject({ toolName: 'read_feishu_attachment', targets: [{ identity: { ino: expect.any(Number) } }] })
+      expect(executionContext.approvedPathScope).toMatchObject({ targetKind: 'file', identity: { ino: expect.any(Number) } })
       await fs.rename(attachmentPath, `${attachmentPath}.approved`)
       await fs.writeFile(attachmentPath, 'replacement')
       await expect(policy.evaluate({ ...confirmedBinding, phase: 'recheck' }))
@@ -666,47 +656,6 @@ describe('createAgentSdkSafetyPolicy', () => {
 
     await expect(evaluation).resolves.toEqual({ kind: 'deny', reasonCode: 'POLICY_DENY' })
     expect(evaluateGate).not.toHaveBeenCalled()
-  })
-
-  it('evaluates a fresh host recheck once and shares the same authorization projection with the SDK', async () => {
-    const evaluate = vi.fn(async () => result({ type: 'require-confirm', ruleId: 'human', answerer: 'user', riskLevel: 'medium', facts, memoryTiers: [], timeoutMs: 1000 }))
-    const recheckPort = createAgentSdkRecheckPort({
-      initialRuleId: 'human', initialFacts: facts, previouslyConfirmed: true,
-      resolveAuthorizationVersion: () => 'policy-v7', isRevoked: () => false, evaluate
-    })
-    await expect(recheckPort.recheck()).resolves.toMatchObject({
-      allowed: true, authorizationVersion: 'policy-v7', targetVersion: 'human:require-confirm'
-    })
-    await expect(recheckPort.safetyPolicy.evaluate(binding)).resolves.toEqual({ kind: 'allow', authorizationVersion: 'policy-v7' })
-    await expect(recheckPort.safetyPolicy.evaluate(binding)).resolves.toMatchObject({ kind: 'deny', reasonCode: 'POLICY_DENY' })
-    expect(evaluate).toHaveBeenCalledOnce()
-    const changedFacts = { ...facts, summary: { text: 'changed facts' } }
-    const changed = createAgentSdkRecheckPort({
-      initialRuleId: 'human', initialFacts: facts, previouslyConfirmed: true,
-      resolveAuthorizationVersion: () => 'policy-v7', isRevoked: () => false,
-      evaluate: async () => ({ ...result({ type: 'require-confirm', ruleId: 'human', answerer: 'user', riskLevel: 'medium', facts, memoryTiers: [], timeoutMs: 1000 }), facts: changedFacts })
-    })
-    await expect(changed.recheck()).resolves.toMatchObject({ allowed: false })
-    const changedRule = createAgentSdkRecheckPort({
-      initialRuleId: 'human', initialFacts: facts, previouslyConfirmed: true,
-      resolveAuthorizationVersion: () => 'policy-v8', isRevoked: () => false,
-      evaluate: async () => result({ type: 'require-confirm', ruleId: 'new-confirmation', answerer: 'user', riskLevel: 'high', facts, memoryTiers: [], timeoutMs: 1000 })
-    })
-    await expect(changedRule.recheck()).resolves.toMatchObject({ allowed: false, authorizationVersion: 'policy-v8' })
-    const revoked = createAgentSdkRecheckPort({
-      initialRuleId: 'human', initialFacts: facts, previouslyConfirmed: true,
-      resolveAuthorizationVersion: () => 'policy-v7', isRevoked: () => true,
-      evaluate: async () => result({ type: 'auto-allow', ruleId: 'auto', reason: 'would allow absent revocation' })
-    })
-    await expect(revoked.recheck()).resolves.toMatchObject({ allowed: false })
-  })
-  it('projects the single host recheck into the SDK authorization decision and fails closed when absent', async () => {
-    const resolve = vi.fn(async () => ({ allowed: true, authorizationVersion: 'latest-rule' }))
-    const policy = createSafetyPolicyFromRecheck(resolve)
-    await expect(policy.evaluate(binding)).resolves.toEqual({ kind: 'allow', authorizationVersion: 'latest-rule' })
-    expect(resolve).toHaveBeenCalledOnce()
-    await expect(createSafetyPolicyFromRecheck(async () => undefined).evaluate(binding)).resolves.toEqual({ kind: 'deny', reasonCode: 'POLICY_DENY' })
-    await expect(createSafetyPolicyFromRecheck(async () => { throw new Error('missing') }).evaluate(binding)).resolves.toEqual({ kind: 'deny', reasonCode: 'MISSING_MATERIAL' })
   })
   it('recheck 对比本次 initial facts，且 permit 版本绑定 prepared authorizationVersion', async () => {
     const gate = vi.fn(async () => result({ type: 'auto-allow', ruleId: 'same-rule', reason: 'ok' }))
@@ -829,10 +778,9 @@ describe('createAgentSdkSafetyPolicy', () => {
   })
 
   it('initial gate result and approved confirmation callbacks can hand structural permits to the prepared call context', async () => {
-    const structuralPermit = { requestId: binding.requestId, toolUseId: binding.toolCallId, toolName: 'read_file', inputDigest: 'digest' }
     const gateResult = {
       ...result({ type: 'require-confirm', ruleId: 'human', answerer: 'user', riskLevel: 'medium', facts, memoryTiers: [], timeoutMs: 1000 }),
-      readExecutionPermit: structuralPermit
+      approvedPathScope: { normalizedPath: '/tmp/x', zone: 'workdir-normal' as const, targetKind: 'file' as const }
     }
     const onInitialGateResult = vi.fn()
     const onConfirmed = vi.fn()
@@ -849,7 +797,7 @@ describe('createAgentSdkSafetyPolicy', () => {
     expect(onConfirmed.mock.calls[0]?.slice(0, 2)).toEqual([binding, gateResult])
   })
 
-  it('hands an auto-allow write permit from the host gate to the exact prepared call context', () => {
+  it('hands an auto-allow write scope from the host gate to the exact prepared call context', () => {
     const contexts = new Map<string, Record<string, unknown>>()
     const handoff = createAgentSdkStructuralPermitHandoff({
       updateExecutionContext: (call, update) => {
@@ -862,15 +810,15 @@ describe('createAgentSdkSafetyPolicy', () => {
     const args = { ...baseArgs, toolName: 'write_file', toolInput: { path: '/tmp/a.txt', content: 'new' }, requestId: binding.requestId, toolUseId: binding.toolCallId } as ToolCallGateArgs
     const gateResult = {
       ...result({ type: 'auto-allow', ruleId: 'write-rule', reason: 'workspace write' }),
-      writePathFact: { rawPath: args.toolInput.path as string, normalizedPath: '/tmp/a.txt', zone: 'workdir-normal' as const, targetKind: 'missing' as const, parentReal: '/tmp', parentIdentity: { dev: 1, ino: 2, mode: 0o40755, size: 0, mtimeMs: 1, nlink: 2 } }
+      approvedPathScope: { normalizedPath: '/tmp/a.txt', zone: 'workdir-normal' as const, targetKind: 'missing' as const, decisionRuleId: 'write-rule' }
     }
     handoff.onInitialGateResult?.(binding, gateResult, args)
-    expect(contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.writeExecutionPermit).toMatchObject({
-      requestId: binding.requestId, toolUseId: binding.toolCallId, toolName: 'write_file', decisionRuleId: 'write-rule', approval: 'confirmed'
+    expect(contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.approvedPathScope).toMatchObject({
+      normalizedPath: '/tmp/a.txt', decisionRuleId: 'write-rule', approval: 'confirmed'
     })
   })
 
-  it('hands an Agent-approved outside read permit to only the confirmed Hosted call', () => {
+  it('hands an Agent-approved outside read scope to only the confirmed Hosted call', () => {
     const contexts = new Map<string, Record<string, unknown>>()
     const handoff = createAgentSdkStructuralPermitHandoff({
       updateExecutionContext: (call, update) => {
@@ -884,19 +832,16 @@ describe('createAgentSdkSafetyPolicy', () => {
     const gateResult = {
       ...result({ type: 'require-confirm', ruleId: 'im-outside-read-review', reason: 'review', answerer: 'agent', disposition: 'auto-eligible' }),
       lane: 'wechat',
-      readPathFact: { rawPath: '/tmp/approved.txt', normalizedPath: '/tmp/approved.txt', zone: 'outside-workdir', targetKind: 'file', identity: { dev: 1, ino: 2, mode: 33188, size: 4, mtimeMs: 1 } },
-      readTargetMapping: [{ factId: 'fact-/tmp/approved.txt', decisionRuleId: 'im-outside-read-review' }],
-      policyDecision: { decisionId: 'decision-1', dependencyFingerprint: 'sha256:policy-1' }
+      approvedPathScope: { normalizedPath: '/tmp/approved.txt', zone: 'outside-workdir', targetKind: 'file', decisionRuleId: 'im-outside-read-review' }
     } as unknown as ToolCallGateResult
     handoff.onConfirmed?.(binding, gateResult, args, 'agent')
-    expect(contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.readExecutionPermit).toMatchObject({
-      requestId: binding.requestId, toolUseId: binding.toolCallId, toolName: 'read_file', decisionId: 'decision-1',
-      policyDependencyFingerprint: 'sha256:policy-1', targets: [{ normalizedPath: '/tmp/approved.txt', decisionRuleId: 'im-outside-read-review' }]
+    expect(contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.approvedPathScope).toMatchObject({
+      normalizedPath: '/tmp/approved.txt', decisionRuleId: 'im-outside-read-review'
     })
-    expect(contexts.get(JSON.stringify(['other-invocation', binding.toolCallId]))?.readExecutionPermit).toBeUndefined()
+    expect(contexts.get(JSON.stringify(['other-invocation', binding.toolCallId]))?.approvedPathScope).toBeUndefined()
   })
 
-  it('Agent-approved outside write permit binds exact content and target for reapproval', () => {
+  it('把自动化输出 binding 放进 approvedPathScope 并通过 SYS-AUTOOUTPUT-001 校验', () => {
     const contexts = new Map<string, Record<string, unknown>>()
     const handoff = createAgentSdkStructuralPermitHandoff({
       updateExecutionContext: (call, update) => {
@@ -906,64 +851,48 @@ describe('createAgentSdkSafetyPolicy', () => {
         contexts.set(key, context)
       }
     })
-    const input = { path: '/tmp/outside/new.txt', content: 'approved content' }
-    const args = { ...baseArgs, toolName: 'write_file', toolInput: input, requestId: binding.requestId, toolUseId: binding.toolCallId } as ToolCallGateArgs
-    const gateResult = {
-      ...result({ type: 'require-confirm', ruleId: 'im-outside-write-new-review', reason: 'review', answerer: 'agent', disposition: 'auto-eligible' }),
-      lane: 'wechat',
-      writePathFact: { rawPath: input.path, normalizedPath: input.path, zone: 'outside-workdir', targetKind: 'missing', parentReal: '/tmp/outside', parentIdentity: { dev: 1, ino: 2, mode: 16877, size: 0, mtimeMs: 1, nlink: 2 } }
-    } as unknown as ToolCallGateResult
-    handoff.onConfirmed?.(binding, gateResult, args, 'agent')
-    const permit = contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.writeExecutionPermit as NonNullable<ToolCallGateResult['writeExecutionPermit']>
-    expect(permit).toMatchObject({ requestId: binding.requestId, toolUseId: binding.toolCallId, toolName: 'write_file',
-      decisionRuleId: 'im-outside-write-new-review', approval: 'confirmed', lane: 'wechat', target: { normalizedPath: input.path, zone: 'outside-workdir' } })
-    expect(validateWriteExecutionPermit(permit, { requestId: binding.requestId, toolUseId: binding.toolCallId, toolName: 'write_file', input })).toEqual({ ok: true })
-    expect(validateWriteExecutionPermit(permit, { requestId: binding.requestId, toolUseId: binding.toolCallId, toolName: 'write_file', input: { ...input, content: 'changed after approval' } }))
-      .toEqual({ ok: false, caseId: 'write-input-digest-mismatch' })
-  })
-
-  it('把自动化输出 binding 放进签名 permit，并标记为策略自动放行', () => {
-    const contexts = new Map<string, Record<string, unknown>>()
-    const handoff = createAgentSdkStructuralPermitHandoff({
-      updateExecutionContext: (call, update) => {
-        const key = JSON.stringify([call.invocationId, call.toolCallId])
-        const context = contexts.get(key) ?? {}
-        update(context)
-        contexts.set(key, context)
-      }
-    })
-    const input = { path: '/tmp/results/20261018/reports/summary.txt', content: 'result' }
+    const baseRoot = path.resolve(os.tmpdir(), 'results')
+    const runOutputDir = path.join(baseRoot, '20261018')
+    const targetFile = path.join(runOutputDir, 'reports', 'summary.txt')
+    const input = { path: targetFile, content: 'result' }
     const outputBinding = {
-      kind: 'output' as const, path: '/tmp/results/reports/summary.txt', ancestor: '/tmp/results', relativeSuffix: 'reports/summary.txt',
-      outputRoot: '/tmp/results', expectedType: 'file' as const, rawText: 'write the summary', resolverVersion: 3,
+      kind: 'output' as const, path: path.join(baseRoot, 'reports', 'summary.txt'), ancestor: baseRoot, relativeSuffix: path.join('reports', 'summary.txt'),
+      outputRoot: baseRoot, expectedType: 'file' as const, rawText: 'write the summary', resolverVersion: 3,
       rootsDigest: 'output-roots-digest', taskRevision: 8
     }
-    const automationOutputBinding = { binding: outputBinding, runOutputDir: '/tmp/results/20261018' }
+    const automationOutputBinding = { binding: outputBinding, runOutputDir }
     const args = { ...baseArgs, toolName: 'write_file', toolInput: input, requestId: binding.requestId, toolUseId: binding.toolCallId } as ToolCallGateArgs
     const gateResult = {
       ...result({ type: 'auto-allow', ruleId: 'automation-bound-output-write-allow', reason: 'bound scheduled output' }),
       lane: 'automation',
-      writePathFact: {
-        rawPath: input.path, normalizedPath: input.path, zone: 'outside-workdir' as const, targetKind: 'missing' as const,
-        parentReal: '/tmp/results/20261018/reports', parentIdentity: { dev: 1, ino: 2, mode: 0o40755, size: 0, mtimeMs: 1, nlink: 2 }
-      },
-      automationOutputBinding
+      approvedPathScope: {
+        normalizedPath: input.path, zone: 'outside-workdir' as const, targetKind: 'missing' as const,
+        decisionRuleId: 'automation-bound-output-write-allow', lane: 'automation' as const,
+        parentReal: '/tmp/results/20261018/reports',
+        automationOutputBinding
+      }
     }
 
     handoff.onInitialGateResult?.(binding, gateResult as never, args)
-    expect(contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.writeExecutionPermit).toMatchObject({
+    const scope = contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.approvedPathScope as any
+    expect(scope).toMatchObject({
       decisionRuleId: 'automation-bound-output-write-allow', approval: 'auto-allow', lane: 'automation', automationOutputBinding
     })
+    expect(validateAutomationOutputWriteTarget({
+      toolName: 'write_file', lane: scope.lane, decisionRuleId: scope.decisionRuleId, approval: scope.approval,
+      target: scope, automationOutputBinding: scope.automationOutputBinding
+    })).toEqual({ ok: true })
+    expect(validateAutomationOutputWriteTarget({
+      toolName: 'write_file', lane: 'automation', decisionRuleId: 'automation-bound-output-write-allow', approval: 'auto-allow',
+      target: { normalizedPath: path.join(os.tmpdir(), 'elsewhere', 'summary.txt'), zone: 'outside-workdir', targetKind: 'missing' },
+      automationOutputBinding
+    })).toEqual({ ok: false, caseId: 'automation-output-target-mismatch' })
   })
 
   it('finalizes a user fallback approval even when the original decision asked the approval agent', async () => {
-    const registry = new ReadConfirmationRegistry({ now: () => 10 })
     const input = { path: '/tmp/approved.txt' }
-    const mapping = [{ factId: 'fact-/tmp/approved.txt', decisionRuleId: 'human' }]
-    registry.register({ requestId: binding.requestId, toolUseId: binding.toolCallId, inputDigest: readInputDigest(input), factIds: [mapping[0]!.factId], ruleId: 'human', expiresAt: 100 })
     const contexts = new Map<string, Record<string, unknown>>()
     const handoff = createAgentSdkStructuralPermitHandoff({
-      readConfirmationRegistry: registry,
       updateExecutionContext: (call, update) => {
         const key = JSON.stringify([call.invocationId, call.toolCallId])
         const context = contexts.get(key) ?? {}
@@ -973,8 +902,7 @@ describe('createAgentSdkSafetyPolicy', () => {
     })
     const gateResult = {
       ...result({ type: 'require-confirm', ruleId: 'human', answerer: 'agent', riskLevel: 'medium', facts, memoryTiers: [], timeoutMs: 1000 }),
-      readPathFact: { normalizedPath: input.path, zone: 'sensitive-file' as const, targetKind: 'file' as const },
-      readTargetMapping: mapping
+      approvedPathScope: { normalizedPath: input.path, zone: 'sensitive-file' as const, targetKind: 'file' as const, decisionRuleId: 'human' }
     }
     const args = { ...baseArgs, toolName: 'read_file', toolInput: input, requestId: binding.requestId, toolUseId: binding.toolCallId } as ToolCallGateArgs
     const policy = createAgentSdkSafetyPolicy({
@@ -989,10 +917,9 @@ describe('createAgentSdkSafetyPolicy', () => {
     }
     await expect(policy.evaluate(confirmedBinding)).resolves.toMatchObject({ kind: 'ask', answerer: 'agent' })
     markAgentSdkSafetyDecisionConfirmed(policy, confirmedBinding, 'user')
-    const attached = contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.readExecutionPermit
-    expect(attached).toMatchObject({ requestId: binding.requestId, toolUseId: binding.toolCallId, toolName: 'read_file', targets: mapping.map((target) => expect.objectContaining(target)) })
+    const attached = contexts.get(JSON.stringify([binding.invocationId, binding.toolCallId]))?.approvedPathScope
+    expect(attached).toMatchObject({ normalizedPath: input.path, decisionRuleId: 'human' })
     await expect(policy.evaluate({ ...confirmedBinding, phase: 'recheck' })).resolves.toEqual({ kind: 'allow', authorizationVersion: 'policy-v1' })
-    expect(registry.stats().activeEntries).toBe(0)
   })
 
   it('将策略拒绝、缺料异常与 recheck 中再次确认 fail closed', async () => {

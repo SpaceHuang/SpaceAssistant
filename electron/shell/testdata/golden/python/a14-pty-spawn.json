@@ -1,8 +1,0 @@
-{
-  "id": "a14-pty-spawn",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A1"
-  ],
-  "coverage": "complete"
-}

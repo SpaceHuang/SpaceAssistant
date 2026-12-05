@@ -4,7 +4,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { getBuiltinSensitivePrefixes, isSensitivePath } from './shellSensitivePaths'
+import { getBuiltinSensitivePrefixes, isSensitivePath } from '../pathSecurity'
 
 const HOME = os.homedir()
 

@@ -11,9 +11,8 @@ import type { Message } from '../../src/shared/domainTypes'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { createPermitBoundToolExecutionPort } from '../../packages/agent-sdk/src/toolExecutionPort'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
 
@@ -239,7 +238,7 @@ describe('rebuildClaudeMessagesFromHistory', () => {
     registry.register(route, { providerId: 'fake', stream: async function* (call) { providerRequests.push([...call.request.messages]); yield* responses.shift()! } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('invocation-roundtrip', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const binding = {
       requestId: 'request-roundtrip', turnId: 'turn-roundtrip', invocationId: 'invocation-roundtrip',
@@ -247,8 +246,7 @@ describe('rebuildClaudeMessagesFromHistory', () => {
       factsDigest: 'facts', authorizationVersion: 'auth-v1', phase: 'recheck' as const
     }
     const execution = createPermitBoundToolExecutionPort({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      resolveExpected: async (call) => ({ ...binding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName }),
+      permits, resolveExpected: async (call) => ({ ...binding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName }),
       execute: async (call) => {
         if (call.toolCallId === 'tc-roundtrip') await new Promise((resolve) => setTimeout(resolve, 15))
         return call.toolCallId === 'tc-error-roundtrip'
@@ -304,7 +302,7 @@ describe('rebuildClaudeMessagesFromHistory', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv-mixed-batch', ['lookup'])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const history = new MemoryHistory()
     const binding = {
       requestId: 'req-mixed-batch', turnId: 'turn-mixed-batch', invocationId: 'inv-mixed-batch',
@@ -312,8 +310,7 @@ describe('rebuildClaudeMessagesFromHistory', () => {
       factsDigest: 'facts', authorizationVersion: 'auth-v1', phase: 'initial-compat' as const
     }
     const execution = createPermitBoundToolExecutionPort({
-      permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-      resolveExpected: async (call) => ({ ...binding, invocationId: call.invocationId, toolCallId: call.toolCallId, phase: 'recheck' as const }),
+      permits, resolveExpected: async (call) => ({ ...binding, invocationId: call.invocationId, toolCallId: call.toolCallId, phase: 'recheck' as const }),
       execute: async (call) => {
         if (call.toolCallId === 'tc-first-success') await new Promise((resolve) => setTimeout(resolve, 15))
         return { output: `${call.toolCallId}-result` }

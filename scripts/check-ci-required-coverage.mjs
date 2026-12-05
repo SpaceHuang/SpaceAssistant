@@ -3,7 +3,6 @@ import YAML from 'yaml'
 
 export const REQUIRED_JOBS = Object.freeze({
   test: { name: 'CI / Full tests (macOS)', runner: 'macos-latest' },
-  golden_windows: { name: 'CI / Shell golden (Windows)', runner: 'windows-latest' },
   sqlite_windows_x64: { name: 'CI / SQLite probe (Windows x64)', runner: 'windows-latest' },
   sqlite_macos_x64: { name: 'CI / SQLite probe (macOS x64)', runner: 'macos-15-intel' },
   sqlite_macos_arm64: { name: 'CI / SQLite probe (macOS arm64)', runner: 'macos-latest' },

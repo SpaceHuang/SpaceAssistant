@@ -218,6 +218,10 @@
       "allow": "允许执行",
       "deny": "拒绝执行"
     },
+    "isolation": {
+      "sandboxed": "沙箱隔离",
+      "unsandboxed": "未启用沙箱"
+    },
     "read": {
       "allow": "允许读取",
       "deny": "拒绝读取",

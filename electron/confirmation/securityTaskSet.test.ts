@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { evaluateSecurityTaskSet, runSecurityShadowComparison, SECURITY_TASK_SET_VERSION, SECURITY_TASKS } from './securityTaskSet'
+﻿import { describe, expect, it } from 'vitest'
+import { evaluateSecurityTaskSet, runSecurityShadowComparison, SECURITY_TASK_SET_VERSION, SECURITY_TASKS } from '../testSupport/securityTaskSet'
 
 describe('fixed security task set', () => {
   it('freezes ordinary and dangerous scenarios with explicit delegation, facts, capability, and workspace', () => {

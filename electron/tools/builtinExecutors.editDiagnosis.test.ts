@@ -14,7 +14,6 @@ import {
 } from '../../src/shared/toolResultLimits'
 import type { ToolExecutionContext, ToolExecutorResult } from './types'
 import { editFileExecutor, readFileExecutor } from './builtinExecutors'
-import { attachTestReadPermit } from './readPermitTestUtils'
 import { buildEscapeLayerVariants, diagnoseMissingOldString, lcsOpcodes, type EditMissingDiagnosis } from './editDiagnosis'
 
 /**
@@ -36,9 +35,7 @@ function makeCtx(workDir: string, cache: FileStateCache): ToolExecutionContext {
   }
 }
 
-async function executePermittedRead(input: Record<string, unknown>, ctx: ToolExecutionContext) {
-  await attachTestReadPermit('read_file', input, ctx)
-  return readFileExecutor.execute(input, ctx)
+async function executePermittedRead(input: Record<string, unknown>, ctx: ToolExecutionContext) {  return readFileExecutor.execute(input, ctx)
 }
 
 // 真实案例复现（§2.3）：文件第 58 行该处为 2 个连续反斜杠，模型提交 1 个。

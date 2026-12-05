@@ -10,8 +10,7 @@ import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
 import { ToolRevocationRegistry } from '../toolRevocationRegistry'
 import { executeWeChatSend, WeChatOutboundExecutionUncertainError } from './weChatToolExecutor'
@@ -329,11 +328,8 @@ describe('WeChat outbound prepared registrations', () => {
     const invocationId = 'inv-wechat-reply-confirm-message-drift'
     const requestId = 'request-wechat-reply-confirm-message-drift'
     const turnId = 'turn-wechat-reply-confirm-message-drift'
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry: toolRegistry, permits, admission,
-      createExecutionContext: () => runtime,
+    const permits = new InMemoryExecutionPermitStore()    const tools = createRegisteredAgentTurnTools({
+      requestId, turnId, registry: toolRegistry, permits, createExecutionContext: () => runtime,
       resolveAuthorizationVersion: () => 'wechat-policy-v1'
     })
     const capabilities = new CapabilityRegistry()
@@ -374,7 +370,7 @@ describe('WeChat outbound prepared registrations', () => {
     }))
     expect(events.some(({ kind }) => kind === 'tool-call-started' || kind === 'tool-call-finished')).toBe(false)
     expect(events.at(-1)?.kind).toBe('invocation-completed')
-    expect(admission.activeLeaseCount(requestId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId)).toBe(0)
   })
 
   it('执行时仍以准备记录里的工作目录和远程消息身份构造 reply 上下文', async () => {
@@ -419,11 +415,8 @@ describe('WeChat outbound prepared registrations', () => {
     })
     const registry = new TypedToolRegistry()
     registry.register(replyTool!)
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const tools = createRegisteredAgentTurnTools({
-      requestId: 'request-reply-revoke', turnId: 'turn-reply-revoke', registry, permits, admission,
-      toolRevocations: revocations,
+    const permits = new InMemoryExecutionPermitStore()    const tools = createRegisteredAgentTurnTools({
+      requestId: 'request-reply-revoke', turnId: 'turn-reply-revoke', registry, permits, toolRevocations: revocations,
       createExecutionContext: () => ({ runtimeContext: runtime }),
       resolveAuthorizationVersion: () => 'wechat-policy-v1'
     })
@@ -464,7 +457,7 @@ describe('WeChat outbound prepared registrations', () => {
     expect(events.some(({ kind }) => kind === 'tool-call-not-dispatched')).toBe(false)
     expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { reason: 'authorization-revoked' } })
     expect(providerCalls).toBe(1)
-    expect(admission.activeLeaseCount('request-reply-revoke')).toBe(0)
+    expect(permits.activeLeaseCount('request-reply-revoke')).toBe(0)
     expect(send).toBeDefined()
   })
 
@@ -487,11 +480,8 @@ describe('WeChat outbound prepared registrations', () => {
     })
     const registry = new TypedToolRegistry()
     registry.register(sendTool!)
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const tools = createRegisteredAgentTurnTools({
-      requestId: 'request-send-revoke', turnId: 'turn-send-revoke', registry, permits, admission,
-      toolRevocations: revocations,
+    const permits = new InMemoryExecutionPermitStore()    const tools = createRegisteredAgentTurnTools({
+      requestId: 'request-send-revoke', turnId: 'turn-send-revoke', registry, permits, toolRevocations: revocations,
       createExecutionContext: () => ({ runtimeContext: runtime }),
       resolveAuthorizationVersion: () => 'wechat-policy-v1'
     })
@@ -532,7 +522,7 @@ describe('WeChat outbound prepared registrations', () => {
     expect(events.some(({ kind }) => kind === 'tool-call-not-dispatched')).toBe(false)
     expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { reason: 'authorization-revoked' } })
     expect(providerCalls).toBe(1)
-    expect(admission.activeLeaseCount('request-send-revoke')).toBe(0)
+    expect(permits.activeLeaseCount('request-send-revoke')).toBe(0)
   })
 
   it.each(['wechat_send', 'wechat_reply'] as const)(
@@ -561,11 +551,8 @@ describe('WeChat outbound prepared registrations', () => {
       const tool = adapters.find((adapter) => adapter.name === toolName)!
       const registry = new TypedToolRegistry()
       registry.register(tool)
-      const permits = new InMemorySafetyPermitStore()
-      const admission = new InMemoryExecutionAdmissionCoordinator()
-      const tools = createRegisteredAgentTurnTools({
-        requestId, turnId, registry, permits, admission,
-        toolRevocations: revocations,
+      const permits = new InMemoryExecutionPermitStore()      const tools = createRegisteredAgentTurnTools({
+        requestId, turnId, registry, permits, toolRevocations: revocations,
         createExecutionContext: () => ({ runtimeContext: runtime }),
         resolveAuthorizationVersion: () => 'wechat-policy-v1'
       })
@@ -601,7 +588,7 @@ describe('WeChat outbound prepared registrations', () => {
       expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { reason: 'authorization-revoked' } })
       expect(events.find(({ kind }) => kind === 'tool-call-finished')?.payload).toMatchObject({ executionOutcome: 'unknown-after-dispatch', invocationDisposition: 'authorization-invalidated' })
       expect(providerCalls).toBe(1)
-      expect(admission.activeLeaseCount(requestId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId)).toBe(0)
     }
   )
 })

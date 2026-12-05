@@ -1,7 +1,6 @@
 import { randomUUID } from 'crypto'
 import type { AuditSink } from '../confirmation/audit'
-import { InMemoryExecutionAdmissionCoordinator, type ExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
-import { InMemorySafetyPermitStore, type SafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore, type ExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { ModelProviderRegistry } from '../../packages/agent-sdk/src/model'
 import type { ConfirmCodeLease } from '../../packages/agent-sdk/src/runtime/components'
 import type { ReviewScopeCache } from '../confirmation/reviewScopeCache'
@@ -107,8 +106,7 @@ export interface AgentRuntimeComponents {
   invocationRuntime?: InvocationRuntimeLike
   resourceLocks?: ResourceLockRegistryLike
   toolExecutionConcurrency?: number
-  executionAdmission?: ExecutionAdmissionCoordinator
-  safetyPermits?: SafetyPermitStore
+  safetyPermits?: ExecutionPermitStore
   modelProviders?: ModelProviderRegistry
 }
 
@@ -129,8 +127,7 @@ export interface AgentRuntime {
   readonly invocationRuntime: InvocationRuntimeLike
   readonly resourceLocks: ResourceLockRegistryLike
   readonly toolExecutionConcurrency: number
-  readonly executionAdmission: ExecutionAdmissionCoordinator
-  readonly safetyPermits: SafetyPermitStore
+  readonly safetyPermits: ExecutionPermitStore
   readonly modelProviders: ModelProviderRegistry
 }
 
@@ -185,8 +182,7 @@ export function createAgentRuntime(components: AgentRuntimeComponents = {}): Age
     },
     resourceLocks: components.resourceLocks ?? { acquire: async () => ({ release: () => undefined }) },
     toolExecutionConcurrency: components.toolExecutionConcurrency ?? 2,
-    executionAdmission: components.executionAdmission ?? new InMemoryExecutionAdmissionCoordinator(),
-    safetyPermits: components.safetyPermits ?? new InMemorySafetyPermitStore(),
+    safetyPermits: components.safetyPermits ?? new InMemoryExecutionPermitStore(),
     modelProviders: components.modelProviders ?? new ModelProviderRegistry(),
     get audit() {
       return ensureAudit()

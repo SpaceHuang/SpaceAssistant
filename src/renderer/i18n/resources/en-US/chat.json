@@ -218,6 +218,10 @@
       "allow": "Allow",
       "deny": "Deny"
     },
+    "isolation": {
+      "sandboxed": "Sandboxed",
+      "unsandboxed": "Unsandboxed"
+    },
     "read": {
       "allow": "Allow read",
       "deny": "Deny read",

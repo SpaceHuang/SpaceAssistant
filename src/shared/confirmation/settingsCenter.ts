@@ -1,7 +1,6 @@
 import type { PolicyPackage, PolicyPackageMap } from '../policy/policyPackages'
 import type {
   CacheKey,
-  DecisionCacheEntry,
   ExecutionLane,
   PolicyAction,
   PolicyWhen,
@@ -34,17 +33,13 @@ export interface SecuritySettingsRuleView {
   lanes?: ExecutionLane[]
 }
 
-/** 五区数据装配结果。 */
+/** 安全设置页数据装配结果。 */
 export interface SecuritySettingsModelPayload {
   /** 1. 策略套餐（每链路）；规则行的生效动作由渲染端按 LANE_PROFILES.effectiveActionFor 计算 */
   packages: PolicyPackageMap
   policyRevisions?: Partial<Record<'desktop' | 'im', number>>
   reviewScopeLifetime?: 'session' | 'process' | '24h' | '7d'
-  /** 2. 工具开关（deniedTools） */
-  deniedTools: string[]
-  /** 4. 确认记忆（decision_cache 全量，渲染端按档位分组） */
-  memoryEntries: DecisionCacheEntry[]
-  /** 5. 安全审计摘要 */
+  /** 3. 安全审计摘要 */
   audit: { retentionDays: number; haveAuditLog: boolean }
   /** 策略规则合并视图（套餐编辑器数据源） */
   rules: SecuritySettingsRuleView[]

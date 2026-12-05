@@ -1,8 +1,0 @@
-{
-  "id": "a22-compile",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A3"
-  ],
-  "coverage": "complete"
-}

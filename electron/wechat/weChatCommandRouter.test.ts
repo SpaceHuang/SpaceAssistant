@@ -29,7 +29,6 @@ import { buildImQueueScope } from '../../src/shared/queueScope'
 import { getDbConnection } from '../database/sqliteStore'
 import { appendImInboxMessageWithWakeEvent, listImInboxMessages, parkImInboxMessageForClarification } from '../database/imInboxTestFixtures'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createDeferredApprovalNotificationDelivery } from '../remote/deferredApprovalNotificationDelivery'
 import { createWakeEventDispatcher } from '../remote/wakeEventDispatcher'
 import { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
@@ -422,7 +421,7 @@ describe('WeChatCommandRouter', () => {
     const todo = todoStore.create({ todoId: 'wechat-completion-todo', invocationId: 'wechat-completion-invocation', channel: 'wechat',
       identityKey: 'wx-user@test', ownerId: 'wx-user@test', authorizationEpoch: 1, rule, workflowId: 'workflow', taskId: 'task', stepId: 'publish',
       planRevision: 1, originSessionId: sessionId, createdAt: Date.now(), expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
     intents.linkTodo(todo.invocationId, todo.todoId)
@@ -559,7 +558,7 @@ describe('WeChatCommandRouter', () => {
       identityKey: 'wx-user@test', ownerId: 'wx-user@test', authorizationEpoch: 4, rule: { ruleId: 'write', factsHash: 'd'.repeat(64) },
       workflowId: 'workflow', taskId: 'task', stepId: 'step', planRevision: 1, originSessionId: sessionId,
       createdAt: now, expiresAt: now + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
     intents.linkTodo(todo.invocationId, todo.todoId)

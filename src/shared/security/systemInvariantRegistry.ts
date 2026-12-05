@@ -58,11 +58,11 @@ export const SYSTEM_INVARIANT_REGISTRY: readonly SystemInvariantRegistration[] =
     overrideability: 'none'
   },
   {
-    id: 'SYS-PERMIT-001', owner: 'electron/confirmation', stage: 'final-check', category: 'integrity',
+    id: 'SYS-PERMIT-001', owner: 'agent-sdk', stage: 'final-check', category: 'integrity',
     rationale: 'A consumed authorization permit must match its immutable approved subject and remain unexpired.',
-    effect: 'validate', scope: 'electron/confirmation/confirmationAuthorizationRegistry.ts',
+    effect: 'validate', scope: 'packages/agent-sdk/src/executionPermit.ts',
     audit: 'policy.execution-veto with permit mismatch or expiry failure class',
-    tests: ['electron/confirmation/readReadIntegration.test.ts', 'electron/confirmation/confirmationAuthorizationRegistry.test.ts'],
+    tests: ['packages/agent-sdk/test/executionPermit.test.ts', 'packages/agent-sdk/test/toolExecutionPort.test.ts'],
     overrideability: 'none'
   },
   {
@@ -74,11 +74,11 @@ export const SYSTEM_INVARIANT_REGISTRY: readonly SystemInvariantRegistration[] =
     overrideability: 'none'
   },
   {
-    id: 'SYS-AUTOOUTPUT-001', owner: 'electron/confirmation', stage: 'final-check', category: 'integrity',
+    id: 'SYS-AUTOOUTPUT-001', owner: 'electron/pathSecurity', stage: 'final-check', category: 'integrity',
     rationale: 'An unattended result write must carry a current user-confirmed result-write receipt and target a file below the archive directory derived for that run.',
-    effect: 'block', scope: 'electron/confirmation/writeExecutionPermit.ts:validateWriteExecutionPermit',
+    effect: 'block', scope: 'electron/pathSecurity.ts:validateAutomationOutputWriteTarget',
     audit: 'policy.execution-veto with automation-output-binding-* or automation-output-scope-* case ID and decision rule linkage',
-    tests: ['electron/confirmation/writeExecutionPermit.test.ts', 'electron/confirmation/toolCallGate.test.ts', 'electron/confirmation/agentSdkSafetyPolicy.test.ts', 'electron/tools/registeredAgentTurnTools.test.ts'],
+    tests: ['electron/pathSecurity.test.ts', 'electron/confirmation/toolCallGate.test.ts', 'electron/confirmation/agentSdkSafetyPolicy.test.ts', 'electron/tools/registeredAgentTurnTools.test.ts'],
     overrideability: 'none'
   },
   {
@@ -140,9 +140,9 @@ export const SYSTEM_INVARIANT_REGISTRY: readonly SystemInvariantRegistration[] =
   {
     id: 'SYS-REVIEWCACHE-001', owner: 'electron/confirmation + electron/tools', stage: 'final-check', category: 'integrity',
     rationale: 'A reusable file review grant is not an execution permit; every call must pass current policy and receive a fresh permit bound to the current target facts.',
-    effect: 'validate', scope: 'electron/confirmation/toolCallGate.ts:review-scope-policy-consumption;electron/confirmation/readPermitExecutor.ts:permit-target-identity',
+    effect: 'validate', scope: 'electron/confirmation/toolCallGate.ts:review-scope-policy-consumption',
     audit: 'A grant lookup alone cannot dispatch a tool; current policy must consume its source and final-check rejects a permit whose target identity changed.',
-    tests: ['electron/confirmation/toolCallGate.test.ts', 'electron/confirmation/readPermitExecutor.test.ts'],
+    tests: ['electron/confirmation/toolCallGate.test.ts'],
     overrideability: 'none'
   },
   {

@@ -11,8 +11,8 @@ import type { SecurityAuditEvent } from '../../src/shared/confirmation/types'
 import os from 'os'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { probeWritePathFact } from './extractors/writePathFacts'
-import { probeReadPathFact } from './extractors/readPathFacts'
+import { probeWritePathFact } from '../pathSecurity'
+import { probeReadPathFact } from '../pathSecurity'
 import { hashMcpToolDescription, hashMcpToolSchema } from '../mcp/mcpToolRegistry'
 
 const shells: AppDatabase[] = []

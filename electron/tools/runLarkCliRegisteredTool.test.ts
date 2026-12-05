@@ -3,14 +3,13 @@ import { executeRegisteredTool } from './toolInvocationCoordinator'
 import { createRunLarkCliRegisteredTool } from './runLarkCliRegisteredTool'
 import { runLarkCliExecutor } from './runLarkCliExecutor'
 import type { ToolExecutionContext } from './types'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { ToolRevocationRegistry } from '../toolRevocationRegistry'
 import { createPermitBoundCoordinatorDispatch } from './permitBoundCoordinatorDispatch'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
 import { TypedToolRegistry } from './plannedToolRegistry'
 import { createRegisteredAgentTurnTools } from './registeredAgentTurnTools'
@@ -182,10 +181,9 @@ describe('run_lark_cli planned registration', () => {
     const registered = createRunLarkCliRegisteredTool(runLarkCliExecutor)
     const toolRegistry = new TypedToolRegistry()
     toolRegistry.register(registered)
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId: 'r', turnId: 'turn', registry: toolRegistry, permits, admission,
-      toolRevocations: revocations,
+      requestId: 'r', turnId: 'turn', registry: toolRegistry, permits, toolRevocations: revocations,
       createExecutionContext: () => ({ runtimeContext: context }),
       resolveAuthorizationVersion: () => 'rule-v1'
     })
@@ -218,7 +216,7 @@ describe('run_lark_cli planned registration', () => {
     await expect(turn).rejects.toThrow()
     expect(run).not.toHaveBeenCalled()
     expect(providerCalls).toBe(1)
-    expect(admission.activeLeaseCount('r')).toBe(0)
+    expect(permits.activeLeaseCount('r')).toBe(0)
     expect((await history.read('inv-feishu')).events).toContainEqual(expect.objectContaining({ kind: 'invocation-failed' }))
   })
 
@@ -234,15 +232,12 @@ describe('run_lark_cli planned registration', () => {
       return { exitCode: 143, stdout: '', stderr: 'terminated', timedOut: false }
     })
     const revocations = new ToolRevocationRegistry()
-    revocations.registerToolRevocationRequest('r', 'feishu', 'turn')
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const registered = createRunLarkCliRegisteredTool(runLarkCliExecutor)
+    revocations.registerToolRevocationRequest('r', 'feishu', 'turn')    const registered = createRunLarkCliRegisteredTool(runLarkCliExecutor)
     const registry = new TypedToolRegistry()
     registry.register(registered)
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId: 'r', turnId: 'turn', registry, permits, admission,
-      toolRevocations: {
+      requestId: 'r', turnId: 'turn', registry, permits, toolRevocations: {
         registerToolRevocationRequest: revocations.registerToolRevocationRequest.bind(revocations),
         revokeToolForLane: revocations.revokeToolForLane.bind(revocations),
         revokeToolForAllLanes: revocations.revokeToolForAllLanes.bind(revocations),
@@ -294,7 +289,7 @@ describe('run_lark_cli planned registration', () => {
       : { name: 'AgentTurnCancelledError' })
     expect(run).toHaveBeenCalledTimes(1)
     expect(providerCalls).toBe(1)
-    expect(admission.activeLeaseCount('r')).toBe(0)
+    expect(permits.activeLeaseCount('r')).toBe(0)
     const events = (await history.read('inv-feishu-claim-revoke')).events
     expect(events.find((event) => event.kind === 'tool-call-started')?.payload).toMatchObject({ toolCallId: 'lark-hosted-claim-revoke' })
     expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch' }) }))
@@ -325,10 +320,9 @@ describe('run_lark_cli planned registration', () => {
     const registered = createRunLarkCliRegisteredTool(runLarkCliExecutor)
     const toolRegistry = new TypedToolRegistry()
     toolRegistry.register(registered)
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId: 'r', turnId: 'turn', registry: toolRegistry, permits, admission,
-      createExecutionContext: () => ({ runtimeContext: context }),
+      requestId: 'r', turnId: 'turn', registry: toolRegistry, permits, createExecutionContext: () => ({ runtimeContext: context }),
       resolveAuthorizationVersion: () => authorizationVersion
     })
     const capabilities = new CapabilityRegistry()
@@ -363,7 +357,7 @@ describe('run_lark_cli planned registration', () => {
     await expect(turn).resolves.toMatchObject({ text: '授权已变化，命令未执行。' })
     expect(run).not.toHaveBeenCalled()
     expect(providerCalls).toBe(2)
-    expect(admission.activeLeaseCount('r')).toBe(0)
+    expect(permits.activeLeaseCount('r')).toBe(0)
     expect((await history.read('inv-feishu-auth-change')).events).toContainEqual(expect.objectContaining({ kind: 'invocation-completed' }))
   })
 })

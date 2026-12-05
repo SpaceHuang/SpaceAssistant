@@ -1,7 +1,6 @@
-import { isSensitivePath } from '../shell/shellSensitivePaths'
+import { isSensitivePath, type WritePathFact } from '../pathSecurity'
 import type { ShellConfig, ToolsConfig } from '../../src/shared/domainTypes'
 import { DEFAULT_TOOLS_CONFIG } from '../../src/shared/domainTypes'
-import type { WritePathFact } from '../confirmation/extractors/writePathFacts'
 import type { PathZone } from '../../src/shared/confirmation/types'
 
 export type AutoApprovalRejectReason = 'invalid_path' | 'sensitive_path' | 'outside_workdir' | 'unsafe_target' | 'oversize' | 'edit_too_large'

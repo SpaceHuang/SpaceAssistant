@@ -1,6 +1,6 @@
 import path from 'node:path'
 import type { AutomationTaskMcpToolCandidate, AutomationTaskToolRequirement } from '../../src/shared/automationTaskTypes'
-import { extractScriptPathFacts } from '../confirmation/extractors/scriptPathFacts'
+import { scanScriptPathLiterals } from './scriptPathLiteralScanner'
 import type { TaskPathFacts } from './taskPathFacts'
 import type { TaskPreflightMockTraceItem } from './taskPreflightMockRunner'
 
@@ -100,8 +100,7 @@ export function deriveTaskPreflightPermissions(input: TaskPreflightPermissionDer
     } else if (call.toolName === 'run_script') {
       hasScriptCall = true
       const code = typeof args.code === 'string' ? args.code : ''
-      const language = typeof args.language === 'string' ? args.language : 'python'
-      scriptPaths.push(...extractScriptPathFacts(code, language).paths)
+      scriptPaths.push(...scanScriptPathLiterals(code))
     } else if (call.toolName.startsWith('mcp_')) {
       const candidates = input.mcpTools?.filter((tool) => tool.mappedName === call.toolName) ?? []
       if (candidates.length === 0) throw new Error('PREFLIGHT_TRACE_MCP_TOOL_UNRESOLVED')

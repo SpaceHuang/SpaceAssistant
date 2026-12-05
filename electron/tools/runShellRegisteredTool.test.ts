@@ -10,10 +10,7 @@ import { ToolRevocationRegistry } from '../toolRevocationRegistry'
 import { McpConcurrencyGate } from '../mcp/mcpToolExecutor'
 import { executeRegisteredTool } from './toolInvocationCoordinator'
 import { createPermitBoundCoordinatorDispatch } from './permitBoundCoordinatorDispatch'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import * as runShellExecutor from './runShellExecutor'
-import { buildWriteExecutionPermit } from '../confirmation/writeExecutionPermit'
-import { writeFileExecutor } from './builtinExecutors'
 import { browserExecutor } from './browserExecutor'
 import { DEFAULT_BROWSER_CONFIG } from '../../src/shared/domainTypes'
 
@@ -117,33 +114,6 @@ describe('runShellRegisteredTool', () => {
 
     expect(dispatched).toBe(false)
     expect(executor).not.toHaveBeenCalled()
-    executor.mockRestore()
-  })
-
-  it('write_file permit 在 plan 后被替换时于文件 executor 前 fail closed', async () => {
-    const registered = createBuiltinToolRegistry().get('write_file')!
-    const input = { path: 'guarded.txt', content: 'prepared content' }
-    const makePermit = (decisionRuleId: string) => buildWriteExecutionPermit({
-      requestId: 'r', toolUseId: 'write-plan-replace', toolName: 'write_file', input,
-      target: {
-        rawPath: 'guarded.txt', normalizedPath: '/tmp/guarded.txt', zone: 'workdir-normal', targetKind: 'missing',
-        parentReal: '/tmp', parentIdentity: { dev: 1, ino: 2, mode: 0o40755, size: 0, mtimeMs: 1, nlink: 2 }
-      }, decisionRuleId, approval: 'confirmed'
-    })
-    const auditEvents: import('../../src/shared/confirmation/types').SecurityAuditEvent[] = []
-    const runtimeContext = { ...runtime, audit: { record: (event: import('../../src/shared/confirmation/types').SecurityAuditEvent) => auditEvents.push(event) }, writeExecutionPermit: makePermit('rule-v1') } as never
-    const signal = new AbortController().signal
-    const handle = await registered.begin(input, { requestId: 'r', toolUseId: 'write-plan-replace', signal, executionContext: runtimeContext })
-    handle.awaitConfirmation()
-    handle.confirm()
-    const executor = vi.spyOn(writeFileExecutor, 'execute')
-    ;(runtimeContext as { writeExecutionPermit: unknown }).writeExecutionPermit = makePermit('rule-v2')
-    await expect(handle.execute({
-      requestId: 'r', toolUseId: 'write-plan-replace', toolName: 'write_file', signal, runtimeContext
-    } as never)).rejects.toThrow('WRITE_PREPARED_PERMIT_CHANGED')
-    expect(executor).not.toHaveBeenCalled()
-    expect(auditEvents).toContainEqual(expect.objectContaining({ event: 'policy.execution-veto', caseId: 'write-prepared-permit-changed', failureClass: 'integration-violation', invariantId: 'SYS-PERMIT-001', priorDecision: 'available' }))
-    handle.release()
     executor.mockRestore()
   })
 

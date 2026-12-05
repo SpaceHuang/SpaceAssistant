@@ -6,7 +6,6 @@ import { putTaskControlRecord } from '../database/taskControl'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 import { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
 import { createDeferredResumeRequestStore } from '../confirmation/deferredResumeRequestStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createDeferredResumeCoordinator } from './deferredResumeCoordinator'
 import { createDeferredTodoTaskControlSafetyPort } from './deferredTodoTaskControlAdapter'
 import { createImTaskControlCoordinator } from './imTaskControlCoordinator'
@@ -20,7 +19,7 @@ function setup(executor: () => Promise<void>, recheck: () => Promise<{ allowed: 
     identityKey: 'cancel-identity', ownerId: 'cancel-owner', authorizationEpoch: 5,
     rule: { ruleId: 'publish', factsHash: '9'.repeat(64) }, workflowId: 'cancel-workflow', taskId: 'cancel-task', stepId: 'publish',
     planRevision: 1, originSessionId: sessionId, createdAt: Date.now(), expiresAt: Date.now() + 60_000 }).todo
-  const intents = createSecurityActionIntentStore(db)
+  const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
   intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
     workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
   intents.linkTodo(todo.invocationId, todo.todoId)
@@ -123,7 +122,7 @@ describe('task.cancel and real deferred dispatcher race', () => {
       identityKey: 'crash-identity', ownerId: 'crash-owner', authorizationEpoch: 2, rule,
       workflowId: 'crash-workflow', taskId: 'crash-task', stepId: 'publish', planRevision: 1, originSessionId: sessionId,
       createdAt: Date.now(), expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(temp.db)
+    const intents = (() => { const _ts = createDeferredTodoStore(temp.db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
     intents.linkTodo(todo.invocationId, todo.todoId)

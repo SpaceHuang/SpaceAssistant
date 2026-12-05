@@ -1,3 +1,4 @@
+import type { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebContents } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
@@ -186,6 +187,8 @@ vi.mock('./runtime/invocationAssembler', async (importOriginal) => {
 
 import { ipcMain } from 'electron'
 import { registerClaudeStreamHandlers } from './testSupport/claudeStreamHandlers'
+import * as toolCallGateModule from './confirmation/toolCallGate'
+const realEvaluateToolCallGate = toolCallGateModule.evaluateToolCallGate
 
 function makeSender(): WebContents {
   return { send: vi.fn(), isDestroyed: vi.fn(() => false) } as unknown as WebContents
@@ -2461,8 +2464,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     runtime.modelProviders.register = (profile, provider) => profile.routeId === routeId ? routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
 
-    const originalAdmission = runtime.executionAdmission
-    const targetExecutor = toolName === 'write_file' ? writeFileExecutor
+        const targetExecutor = toolName === 'write_file' ? writeFileExecutor
       : toolName === 'edit_file' ? editFileExecutor
         : toolName === 'run_script' ? runScriptExecutor
           : toolName === 'list_directory' ? listDirectoryExecutor
@@ -2474,15 +2476,9 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...call) => originalAdmission.markPermitConsumed(...call),
-      beginDispatch: async (...call) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...call)
-      },
-      invalidate: (...call) => originalAdmission.invalidate(...call),
-      settle: (...call) => originalAdmission.settle(...call)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
 
     const session = createSession(db, { name: 'hosted-revoke-claim', model: modelId, maxTokens: 512 })
@@ -2551,9 +2547,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
         (event.payload as { toolCallId?: string }).toolCallId === toolCallId
       )).toBe(false)
     } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      vi.restoreAllMocks()
+      releaseClaim()      vi.restoreAllMocks()
     }
   })
 
@@ -2614,20 +2608,13 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     runtime.modelProviders.register = (profile, provider) => profile.routeId === route.routeId ? route.routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
 
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...args) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...args)
-      },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
     const session = createSession(db, { name: 'hosted-mcp-claim-revoke', model: modelId, maxTokens: 512 })
     const user = appendMessage(db, { id: `${toolCallId}-user`, sessionId: session.id, role: 'user', content: 'Search the docs', timestamp: 1, status: 'sent' })
@@ -2685,9 +2672,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
         (event.payload as { toolCallId?: string }).toolCallId === toolCallId
       )).toBe(false)
     } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      connect.mockRestore()
+      releaseClaim()      connect.mockRestore()
     }
   })
 
@@ -3241,16 +3226,13 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     runtime.modelProviders.register = (profile, provider) => profile.routeId === route.routeId ? route.routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
 
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...args) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...args) },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
 
     const session = createSession(db, { name: 'hosted-toolkit-claim-barrier', model: modelId, maxTokens: 512 })
@@ -3297,9 +3279,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       if (invalidation === 'cancel') expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { status: 'cancelled' } })
       if (invalidation === 'authorization-change') expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-completed', payload: { status: 'completed' } })
     } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      runtime.chatCancels.signalChatCancel(turnId)
+      releaseClaim()      runtime.chatCancels.signalChatCancel(turnId)
       const descriptors = (capabilityRegistry as unknown as { descriptors: Map<string, unknown> }).descriptors
       descriptors.delete(capabilityId)
     }
@@ -4812,20 +4792,13 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     writePolicyPackages(db, initialPackages)
     db.flushSave()
 
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...call) => originalAdmission.markPermitConsumed(...call),
-      beginDispatch: async (...call) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...call)
-      },
-      invalidate: (...call) => originalAdmission.invalidate(...call),
-      settle: (...call) => originalAdmission.settle(...call)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
 
     const session = createSession(db, { name: `hosted-browser-${invalidation}-claim`, model: modelId, maxTokens: 512 })
@@ -4886,9 +4859,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       else if (invalidation === 'authorization-change') expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-completed', payload: { status: 'completed' } })
       else expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { status: 'interrupted' } })
     } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      executeBrowser.mockRestore()
+      releaseClaim()      executeBrowser.mockRestore()
     }
   })
 

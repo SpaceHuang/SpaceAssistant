@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
-import { InMemorySafetyPermitStore, type PermitBinding } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore, type PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import { ToolRevocationRegistry } from '../toolRevocationRegistry'
 import { bindToolRevocationToExecution } from './permitRevocationBridge'
 
@@ -10,35 +9,35 @@ const binding: PermitBinding = {
 }
 
 describe('permit revocation bridge', () => {
-  it('invalidates issued permits, prepared state and unclaimed dispatch for the revoked invocation', async () => {
+  it('invalidates issued permits, prepared state and unclaimed dispatch for the revoked invocation', () => {
     const registry = new ToolRevocationRegistry()
     registry.registerToolRevocationRequest('req', 'automation', 'req')
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const prepared = { invalidate: vi.fn() }
     const permitId = permits.issue(binding, Date.now() + 10_000)
     const siblingBinding = { ...binding, invocationId: 'sibling', toolCallId: 'sibling-call' }
     const siblingPermit = permits.issue(siblingBinding, Date.now() + 10_000)
-    expect(await permits.consume(permitId, binding)).toEqual({ ok: true })
-    admission.markPermitConsumed(permitId, binding)
-    const disconnect = bindToolRevocationToExecution({ registry, permits, admission, prepared, requestId: 'req', invocationId: 'inv', toolName: 'lookup' })
+    expect(permits.consumeAndLease(permitId, binding)).toMatchObject({ ok: true })
+    const disconnect = bindToolRevocationToExecution({ registry, permits, prepared, requestId: 'req', invocationId: 'inv', toolName: 'lookup' })
 
     registry.revokeToolForAllLanes('lookup')
 
-    await expect(admission.beginDispatch(permitId, binding)).resolves.toMatchObject({ ok: false, reason: 'REVOKED' })
+    // Revocation fences the (requestId, invocationId) binding: a fresh consume is rejected as REVOKED…
+    const unclaimed = permits.issue(binding, Date.now() + 10_000)
+    expect(permits.consumeAndLease(unclaimed, binding)).toMatchObject({ ok: false, reason: 'REVOKED' })
+    // …and re-consuming the already-leased permit stays CONSUMED.
+    expect(permits.consumeAndLease(permitId, binding)).toMatchObject({ ok: false, reason: 'CONSUMED' })
     expect(prepared.invalidate).toHaveBeenCalledWith('inv')
-    expect(await permits.consume(permitId, binding)).toEqual({ ok: false, reason: 'CONSUMED' })
-    expect(await permits.consume(siblingPermit, siblingBinding)).toEqual({ ok: true })
+    expect(permits.consumeAndLease(siblingPermit, siblingBinding)).toMatchObject({ ok: true })
     disconnect()
   })
 
   it('ignores revocations for another request or capability', () => {
     const registry = new ToolRevocationRegistry()
     registry.registerToolRevocationRequest('req', 'desktop', 'req')
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const prepared = { invalidate: vi.fn() }
-    const disconnect = bindToolRevocationToExecution({ registry, permits, admission, prepared, requestId: 'req', invocationId: 'inv', toolName: 'lookup' })
+    const disconnect = bindToolRevocationToExecution({ registry, permits, prepared, requestId: 'req', invocationId: 'inv', toolName: 'lookup' })
     registry.revokeToolForLane('desktop', 'write_file')
     expect(prepared.invalidate).not.toHaveBeenCalled()
     disconnect()

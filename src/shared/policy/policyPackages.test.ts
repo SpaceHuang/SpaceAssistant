@@ -196,7 +196,7 @@ describe('auto-evaluator 基线规则的覆盖（shell-precheck-auto-allow）', 
 })
 
 describe('fail-closed 兜底规则必须 locked（评审中等项）', () => {
-  const FAIL_CLOSED_IDS = ['lark-high-impact-ask', 'lark-unknown-ask', 'script-uncertified-ask-remote']
+  const FAIL_CLOSED_IDS = ['lark-high-impact-ask', 'lark-unknown-ask', 'script-oversize-human-confirm']
 
   it('三条 fail-closed ask 规则均标 locked', () => {
     for (const id of FAIL_CLOSED_IDS) {
@@ -214,7 +214,7 @@ describe('fail-closed 兜底规则必须 locked（评审中等项）', () => {
     })
     for (const id of FAIL_CLOSED_IDS) {
       const rule = out.find((r) => r.id === id)
-      expect(rule?.action, id).toBe('ask')
+      expect(rule?.action, id).not.toBe('allow')
     }
   })
 

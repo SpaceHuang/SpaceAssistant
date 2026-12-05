@@ -9,8 +9,7 @@ import { switchSessionExecutor } from './remoteSessionExecutors'
 import { createSwitchSessionRegisteredTool } from './remoteSessionRegisteredTools'
 import { executeRegisteredTool } from './toolInvocationCoordinator'
 import { createPermitBoundCoordinatorDispatch } from './permitBoundCoordinatorDispatch'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
@@ -450,10 +449,8 @@ describe('switchSessionExecutor', () => {
     }))
     const registry = new TypedToolRegistry()
     registry.register(createSwitchSessionRegisteredTool(switchSessionExecutor))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const registered = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission, toolRevocations: revocations,
+    const permits = new InMemoryExecutionPermitStore()    const registered = createRegisteredAgentTurnTools({
+      requestId, turnId, registry, permits, toolRevocations: revocations,
       createExecutionContext: () => ({ ...ctx, runtimeContext: ctx } as never),
       resolveAuthorizationVersion: () => 'session-switch-policy-v1'
     })
@@ -495,7 +492,7 @@ describe('switchSessionExecutor', () => {
       }) }))
       expect(providerCalls).toBe(1)
       expect(remoteContext.outboundSessionId).toBe(caller.id)
-      expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     } finally {
       rejectRenderer?.(new Error('test cleanup'))
       vi.mocked(requestRendererSessionSwitch).mockReset().mockResolvedValue({ desktopSwitched: true, viewChanged: true })

@@ -385,12 +385,11 @@ describe('判定矩阵：read 类工具与脚本规则不受波及', () => {
       expect(decideToolCall('read_file', { path: 'a.ts' }, lane, deps()).type).toBe('auto-allow')
     }
   })
-  it('脚本 lane 分叉保持：网络脚本桌面问、远程拒', () => {
+  it('脚本策略收敛（D-1=甲）：<=8KB 桌面/远程均落 script-review，不再走 AST 网络拒绝', () => {
     const code = 'import requests\nrequests.get("https://x.com")'
     const desktop = decideToolCall('run_script', { code }, 'desktop', deps())
-    expect(desktop.type).toBe('require-confirm')
+    expect(desktop).toMatchObject({ type: 'require-confirm', ruleId: 'script-review' })
     const remote = decideToolCall('run_script', { code }, 'wechat', deps())
-    expect(remote.type).toBe('deny')
-    expect(remote.ruleId).toBe('script-network-deny-remote')
+    expect(remote).toMatchObject({ type: 'require-confirm', ruleId: 'script-review' })
   })
 })

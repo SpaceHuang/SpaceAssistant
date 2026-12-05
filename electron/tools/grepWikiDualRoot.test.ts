@@ -12,7 +12,6 @@ import { FileStateCache } from '../fileStateCache'
 import { DEFAULT_TOOLS_CONFIG, DEFAULT_WIKI_CONFIG, type WikiConfig } from '../../src/shared/domainTypes'
 import type { ToolExecutionContext } from './types'
 import { grepExecutor } from './builtinExecutors'
-import { buildReadExecutionPermit } from '../confirmation/readExecutionPermit'
 import { canCreateSymlinks } from '../../src/test/symlinkCapability'
 
 const dirs: string[] = []
@@ -71,30 +70,23 @@ async function setupWorld(opts: { withResidue?: boolean } = {}): Promise<World> 
   return { workDir, userDataDir, realBase, ctx, root }
 }
 
-/** 模拟 gate：无 path 的 grep 以 workDir 根目录 subtree permit 签发（'.' 探测） */
-async function attachWorkDirGrepPermit(ctx: ToolExecutionContext, input: Record<string, unknown>): Promise<void> {
+/** 模拟 gate：无 path 的 grep 以 workDir 根目录边界签发 */
+async function attachWorkDirGrepPermit(ctx: ToolExecutionContext, _input: Record<string, unknown>): Promise<void> {
   const stat = await fs.stat(ctx.workDir)
-  ctx.readExecutionPermit = buildReadExecutionPermit({
-    requestId: ctx.requestId,
-    toolUseId: ctx.toolUseId,
-    toolName: 'grep',
-    input,
-    facts: [{
-      factId: 'grep-root-fact',
-      decisionRuleId: 'read-group-workdir-allow',
-      normalizedPath: ctx.workDir,
-      zone: 'workdir-normal',
-      targetKind: 'directory',
-      scope: 'subtree',
-      identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs }
-    }]
-  })
+  ctx.approvedPathScope = {
+    factId: 'grep-root-fact',
+    decisionRuleId: 'read-group-workdir-allow',
+    normalizedPath: ctx.workDir,
+    zone: 'workdir-normal',
+    targetKind: 'directory',
+    identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs }
+  }
 }
 
-/** 模拟 gate：显式 path=wiki 词汇时的挂载探测 + permit 签发 */
+/** 模拟 gate：显式 path=wiki 词汇时的挂载探测 */
 async function attachWikiPathGrepPermit(ctx: ToolExecutionContext, input: Record<string, unknown>): Promise<void> {
   const { resolveWikiMount } = await import('../wiki/wikiMount')
-  const { probeReadPathFact } = await import('../confirmation/extractors/readPathFacts')
+  const { probeReadPathFact } = await import('../pathSecurity')
   const wc = ctx.wikiConfig!
   const resolution = resolveWikiMount(ctx.workDir, wc, ctx.userDataDir, input.path as string)
   if (!resolution.mounted) throw new Error('fixture expects mounted path')
@@ -106,22 +98,16 @@ async function attachWikiPathGrepPermit(ctx: ToolExecutionContext, input: Record
     customSensitivePrefixes: [],
     sensitiveRootExemptions: [resolution.realBase]
   })
-  ctx.readExecutionPermit = buildReadExecutionPermit({
-    requestId: ctx.requestId,
-    toolUseId: ctx.toolUseId,
-    toolName: 'grep',
-    input,
-    facts: [{
-      factId: `fact-${fact.normalizedPath}`,
-      decisionRuleId: 'read-group-workdir-allow',
-      normalizedPath: fact.normalizedPath,
-      zone: fact.zone,
-      targetKind: 'directory',
-      scope: 'subtree',
-      ...(fact.identity ? { identity: fact.identity } : {}),
-      vocabularyPath: input.path as string
-    }]
-  })
+  ctx.approvedPathScope = {
+    factId: `fact-${fact.normalizedPath}`,
+    decisionRuleId: 'read-group-workdir-allow',
+    normalizedPath: fact.normalizedPath,
+    zone: fact.zone,
+    targetKind: 'directory',
+    scopeBase: resolution.realBase,
+    ...(fact.identity ? { identity: fact.identity } : {}),
+    vocabularyPath: input.path as string
+  }
 }
 
 async function runGrep(ctx: ToolExecutionContext, input: Record<string, unknown>): Promise<{ success: boolean; output?: string; error?: string; diagnostic?: { caseId?: string } }> {

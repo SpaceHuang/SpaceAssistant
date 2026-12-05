@@ -256,7 +256,7 @@ describe('policyRulesRuntime（套餐/覆盖运行时装配）', () => {
 
   it('启动迁移后 desktop snapshot 以 allow override 表达旧 disabled 并清空旧值', () => {
     const d = db()
-    const disabledId = 'script-network-ask-desktop'
+    const disabledId = 'mcp-tool-ask'
     writeDisabledPolicyRuleIds(d, [disabledId])
     commitDesktopPolicySnapshot(getDbConnection(d), {
       expectedRevision: 0, policyBehaviorVersion: 'desktop-v1', snapshot: { selectedPackage: 'custom', ruleOverrides: {} },
@@ -326,5 +326,19 @@ describe('policyRulesRuntime：P1 desktop「自动」生效与 lane 收敛', () 
     store.setOverride({ ruleId: 'mcp-tool-ask', action: 'auto-evaluator', params: {} })
     const rules = loadEffectivePolicyRules(d, 'desktop')
     expect(rules.find((r) => r.id === 'mcp-tool-ask')?.action).toBe('auto-evaluator')
+  })
+
+  it('loadEffectivePolicyRules 与 resolveEffectivePolicyRulesWithOrigin 保持桌面自定义覆盖标记完全一致', () => {
+    const d = db()
+    commitDesktopPolicySnapshot(getDbConnection(d), {
+      policyBehaviorVersion: 'desktop-v1',
+      snapshot: { selectedPackage: 'custom', ruleOverrides: { 'mcp-tool-ask': 'deny' }, legacyDesktopPolicyDataMigrated: true },
+      updatedAt: 1,
+      eventId: 'desktop-snapshot-parity'
+    })
+    const withOrigin = resolveEffectivePolicyRulesWithOrigin(d, 'desktop').rules
+    const loaded = loadEffectivePolicyRules(d, 'desktop')
+    expect(loaded).toEqual(withOrigin)
+    expect(loaded.find((r) => r.id === 'mcp-tool-ask')?.userOverride).toBe(true)
   })
 })

@@ -8,7 +8,6 @@ import { createTurnRuntimeForSessionExecution } from './execution'
 import { SqliteAgentHistory } from '../runtime/sqliteAgentHistory'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 import { createDeferredExecutionResultStore } from '../confirmation/deferredExecutionResultStore'
-import { createDeferredTodoCapacityController } from '../confirmation/deferredTodoCapacity'
 import { createRemoteAuthorizationEpochStore } from '../remote/remoteAuthorizationEpochStore'
 import { createDeferredApprovalNotificationDelivery } from '../remote/deferredApprovalNotificationDelivery'
 import { createDeferredApprovalIngress } from '../remote/deferredApprovalIngress'
@@ -311,25 +310,6 @@ describe('压缩换入后复用 store 跨 reopen（闭包连接现取化回归�
 
       expect(store.listRecoverableSessionIds('feishu')).toEqual([])
       expect(store.listCompletionOutbox('missing-todo')).toEqual([])
-    } finally {
-      cleanup()
-    }
-  })
-
-  it('deferredTodoCapacityController：复用同一实例跨换入后预留/释放正常（deferredTodoStore 的 capacity 回调面）', () => {
-    const { db, cleanup } = createTempDatabase('capacity-swap-')
-    try {
-      const capacity = createDeferredTodoCapacityController(db)
-      expect(capacity.reserve({
-        reservationId: 'cap-1', invocationId: 'cap-inv-1', sessionId: 'cap-session-1', identityKey: 'cap-identity-1', state: 'pending'
-      })).toMatchObject({ ok: true, duplicate: false })
-
-      swapConnection(db)
-
-      expect(capacity.releaseByInvocation('cap-inv-1')).toBe(true)
-      expect(capacity.reserve({
-        reservationId: 'cap-2', invocationId: 'cap-inv-2', sessionId: 'cap-session-1', identityKey: 'cap-identity-1', state: 'pending'
-      })).toMatchObject({ ok: true, duplicate: false })
     } finally {
       cleanup()
     }

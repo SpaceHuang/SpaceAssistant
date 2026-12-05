@@ -9,7 +9,7 @@
 import fs from 'fs'
 import path from 'path'
 
-import { isSensitivePath } from '../shell/shellSensitivePaths'
+import { isSensitivePath } from '../pathSecurity'
 import type { GrepExecArgs } from './builtinExecutors'
 
 /**

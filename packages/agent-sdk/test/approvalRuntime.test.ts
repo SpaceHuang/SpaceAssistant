@@ -1,42 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ApprovalAdmission,
-  ApprovalFactStore,
-  type ApprovalRecord
+  ApprovalAdmission
 } from '../src/approval'
-
-const record = (overrides: Partial<ApprovalRecord> = {}): ApprovalRecord => ({
-  schemaVersion: 1,
-  approvalId: 'approval-1',
-  attemptId: 'attempt-1',
-  toolUseId: 'tool-1',
-  answerer: 'agent',
-  status: 'requested',
-  requestedAt: 1,
-  revision: 1,
-  ...overrides
-})
-
-describe('SDK approval facts', () => {
-  it('keeps approval and execution axes separate and preserves deny reason', () => {
-    const store = new ApprovalFactStore()
-    store.apply(record({ status: 'evaluating', revision: 2 }))
-    store.apply(record({ status: 'denied', cause: 'agent-deny', reason: { summary: '扩大写入范围' }, settledAt: 3, revision: 3 }))
-    expect(store.get('approval-1')?.status).toBe('denied')
-    expect(store.get('approval-1')?.reason?.summary).toBe('扩大写入范围')
-
-    store.apply(record({ status: 'approved', revision: 4 }))
-    expect(store.get('approval-1')?.status).toBe('denied')
-  })
-
-  it('does not let a late old attempt overwrite a newer attempt', () => {
-    const store = new ApprovalFactStore()
-    store.apply(record({ attemptId: 'attempt-2', status: 'approved', revision: 2 }))
-    store.apply(record({ attemptId: 'attempt-1', status: 'denied', revision: 9 }))
-    expect(store.get('approval-1')?.attemptId).toBe('attempt-2')
-    expect(store.get('approval-1')?.status).toBe('approved')
-  })
-})
 
 describe('isolated approval admission', () => {
   it('uses a separate bounded pool and supports cancellation', async () => {

@@ -4,7 +4,6 @@ import path from 'path'
 import { describe, expect, it } from 'vitest'
 
 import { classifyDirectoryError, listDirectoryExecutor, type ToolExecutionContext } from './builtinExecutors'
-import { buildReadExecutionPermit, type ReadPermitTarget } from '../confirmation/readExecutionPermit'
 import type { ToolExecutorResult } from './types'
 
 function ctx(overrides: Partial<ToolExecutionContext> = {}): ToolExecutionContext {
@@ -56,8 +55,8 @@ describe('classifyDirectoryError（R8 四分类纯函数）', () => {
   })
 })
 
-describe('list_directory 在边界策略（read permit）下的可达行为', () => {
-  it('合法 permit → 成功枚举直接子项（permit sanity）', async () => {
+describe('list_directory 在统一路径边界下的可达行为', () => {
+  it('合法路径 → 成功枚举直接子项', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-ls-r8-'))
     fs.mkdirSync(path.join(root, 'sub'), { recursive: true })
     fs.writeFileSync(path.join(root, 'sub', 'a.txt'), 'x')
@@ -65,7 +64,7 @@ describe('list_directory 在边界策略（read permit）下的可达行为', ()
       const input = { path: 'sub' }
       const r = (await listDirectoryExecutor.execute(
         input,
-        ctx({ workDir: root, readExecutionPermit: buildReadExecutionPermit({ requestId: 'r', toolUseId: 't', toolName: 'list_directory', input, facts: await permitFor(root, input) }) })
+        ctx({ workDir: root })
       )) as ToolExecutorResult
       expect(r.success).toBe(true)
       expect((r.data as { entries: Array<{ name: string }> }).entries.some((e) => e.name === 'a.txt')).toBe(true)
@@ -74,7 +73,7 @@ describe('list_directory 在边界策略（read permit）下的可达行为', ()
     }
   })
 
-  it('T-R8-2：许可校验前 abort → 明确拒绝执行', async () => {
+  it('T-R8-2：执行前 abort → 直接返回用户取消结果，不伪造超时分类', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-ls-r8-'))
     fs.mkdirSync(path.join(root, 'sub'), { recursive: true })
     try {
@@ -85,29 +84,26 @@ describe('list_directory 在边界策略（read permit）下的可达行为', ()
         input,
         ctx({
           workDir: root,
-          signal: ac.signal,
-          readExecutionPermit: buildReadExecutionPermit({ requestId: 'r', toolUseId: 't', toolName: 'list_directory', input, facts: await permitFor(root, input) })
+          signal: ac.signal
         })
       )) as ToolExecutorResult
       expect(r.success).toBe(false)
-      expect(r.error).toBe('目录读取许可校验失败')
-      expect(r.diagnostic).toMatchObject({ caseId: 'read-permit-cancelled', retryable: false })
+      expect(r.error).toBe('用户取消执行')
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
   })
 
-  it('无 permit → read-permit-missing 拒绝（边界策略前置，R8 分类在 permit identity 校验后的窄窗口才可达）', async () => {
+  it('越界路径 ../outside → read-path-boundary-rejected 拒绝', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-ls-r8-'))
-    fs.mkdirSync(path.join(root, 'gone'), { recursive: true })
     try {
       const r = (await listDirectoryExecutor.execute(
-        { path: 'gone' },
+        { path: '../outside' },
         ctx({ workDir: root })
       )) as ToolExecutorResult
       expect(r.success).toBe(false)
-      expect(r.error).toBe('目录读取许可校验失败')
-      expect((r.diagnostic as { caseId: string }).caseId).toBe('read-permit-missing')
+      expect(r.error).toBe('目录读取路径边界校验失败')
+      expect((r.diagnostic as { caseId: string }).caseId).toBe('read-path-boundary-rejected')
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

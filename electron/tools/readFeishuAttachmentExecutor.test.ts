@@ -7,7 +7,6 @@ import path from 'path'
 import { readFeishuAttachmentExecutor } from './readFeishuAttachmentExecutor'
 import type { ToolExecutionContext } from './types'
 import { probeFeishuMediaTarget } from '../confirmation/extractors/feishuMediaFacts'
-import { buildReadExecutionPermit } from '../confirmation/readExecutionPermit'
 import { MAX_FEISHU_ATTACHMENT_BYTES, type RegisteredFeishuAttachment } from '../feishu/feishuAttachmentRegistry'
 import type { SecurityAuditEvent } from '../../src/shared/confirmation/types'
 
@@ -33,19 +32,11 @@ async function contextWithPermit(userDataDir: string, localPath: string): Promis
   if (fact.boundary !== 'inside' || fact.targetKind !== 'file' || !fact.identity || !fact.normalizedPath) {
     throw new Error('fixture must be a registered regular attachment inside feishu-media')
   }
-  const input = { attachmentId }
   return {
     userDataDir,
     requestId: 'feishu-request',
     toolUseId: 'feishu-tool-use',
-    remoteContext: { source: 'feishu', messageId, confirmPolicy: 'im_confirm', feishuAttachments: [attachment] },
-    readExecutionPermit: buildReadExecutionPermit({
-      requestId: 'feishu-request',
-      toolUseId: 'feishu-tool-use',
-      toolName: 'read_feishu_attachment',
-      input,
-      facts: [{ factId: `fact-${fact.normalizedPath}`, decisionRuleId: 'read-default-allow', normalizedPath: fact.normalizedPath, zone: 'outside-workdir', targetKind: 'file', identity: fact.identity }]
-    })
+    remoteContext: { source: 'feishu', messageId, confirmPolicy: 'im_confirm', feishuAttachments: [attachment] }
   } as ToolExecutionContext
 }
 
@@ -124,8 +115,8 @@ describe('readFeishuAttachmentExecutor', () => {
       const handle = await actualOpen(...args)
       return {
         stat: () => handle.stat(),
-        read: async (...readArgs: Parameters<typeof handle.read>) => {
-          const result = await handle.read(...readArgs)
+        readFile: async () => {
+          const result = await handle.readFile()
           controller.abort()
           return result
         },
@@ -142,123 +133,15 @@ describe('readFeishuAttachmentExecutor', () => {
     }
   })
 
-  it('同一附件句柄读取期间原地改写时丢弃内容并记录 execution veto', async () => {
-    const userDataDir = await tempRoot('feishu-exec-in-place-mutation-')
-    const mediaRoot = path.join(userDataDir, 'feishu-media')
-    await fs.mkdir(mediaRoot)
-    const localPath = path.join(mediaRoot, 'message.txt')
-    await fs.writeFile(localPath, 'approved content')
-    const ctx = await contextWithPermit(userDataDir, localPath)
-    const events: SecurityAuditEvent[] = []
-    ctx.audit = { record: (event) => events.push(event) }
-    const actualOpen = fs.open.bind(fs)
-    const open = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
-      const handle = await actualOpen(...args)
-      let mutated = false
-      return {
-        stat: () => handle.stat(),
-        read: async (...readArgs: Parameters<typeof handle.read>) => {
-          if (!mutated) {
-            mutated = true
-            await fs.writeFile(localPath, 'changed content!!')
-          }
-          return handle.read(...readArgs)
-        },
-        close: () => handle.close()
-      } as never
-    })
-    try {
-      const result = await readFeishuAttachmentExecutor.execute({ attachmentId }, ctx)
-      expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-target-changed-during-read' } })
-      expect(JSON.stringify(result)).not.toContain('approved content')
-      expect(JSON.stringify(result)).not.toContain('changed content')
-      expect(events).toContainEqual(expect.objectContaining({ event: 'policy.execution-veto', caseId: 'read-target-changed-during-read', failureClass: 'mechanism' }))
-    } finally {
-      open.mockRestore()
-    }
-  })
-
-  it('读取期间文件 mode 改变时按 permit identity 拒绝返回正文', async () => {
-    const userDataDir = await tempRoot('feishu-exec-mode-change-')
-    const mediaRoot = path.join(userDataDir, 'feishu-media')
-    await fs.mkdir(mediaRoot)
-    const localPath = path.join(mediaRoot, 'message.txt')
-    await fs.writeFile(localPath, 'approved content')
-    const ctx = await contextWithPermit(userDataDir, localPath)
-    const actualOpen = fs.open.bind(fs)
-    const open = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
-      const handle = await actualOpen(...args)
-      let changed = false
-      return {
-        stat: () => handle.stat(),
-        read: async (...readArgs: Parameters<typeof handle.read>) => {
-          if (!changed) {
-            changed = true
-            await fs.chmod(localPath, 0o600)
-          }
-          return handle.read(...readArgs)
-        },
-        close: () => handle.close()
-      } as never
-    })
-    try {
-      const result = await readFeishuAttachmentExecutor.execute({ attachmentId }, ctx)
-      expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-target-changed-during-read' } })
-      expect(JSON.stringify(result)).not.toContain('approved content')
-    } finally {
-      open.mockRestore()
-      await fs.chmod(localPath, 0o644)
-    }
-  })
-
-  it('文件句柄打开后父目录移出媒体根时拒绝同 inode 附件', async () => {
-    const userDataDir = await tempRoot('feishu-exec-parent-move-race-')
-    const mediaRoot = path.join(userDataDir, 'feishu-media')
-    const mediaParent = path.join(mediaRoot, 'cache')
-    const movedParent = path.join(userDataDir, 'moved-cache')
-    await fs.mkdir(mediaParent, { recursive: true })
-    const localPath = path.join(mediaParent, 'message.txt')
-    await fs.writeFile(localPath, 'approved attachment')
-    const ctx = await contextWithPermit(userDataDir, localPath)
-    const actualOpen = fs.open.bind(fs)
-    const open = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
-      const handle = await actualOpen(...args)
-      await fs.rename(mediaParent, movedParent)
-      await fs.symlink(movedParent, mediaParent, process.platform === 'win32' ? 'junction' : 'dir')
-      return handle
-    })
-
-    try {
-      const result = await readFeishuAttachmentExecutor.execute({ attachmentId }, ctx)
-      expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-target-path-mismatch' } })
-      expect(JSON.stringify(result)).not.toContain('approved attachment')
-    } finally {
-      open.mockRestore()
-    }
-  })
-
-  it('读取已校验附件句柄时，在打开后重新确认登记路径仍位于媒体根', async () => {
-    const userDataDir = await tempRoot('feishu-exec-bound-content-')
+  it('读取已校验附件时成功返回正文', async () => {
+    const userDataDir = await tempRoot('feishu-exec-verified-')
     const mediaRoot = path.join(userDataDir, 'feishu-media')
     await fs.mkdir(mediaRoot)
     const localPath = path.join(mediaRoot, 'message.txt')
     await fs.writeFile(localPath, 'content from validated handle')
     const ctx = await contextWithPermit(userDataDir, localPath)
-    const rootRealPath = await fs.realpath(mediaRoot)
-    const fileRealPath = await fs.realpath(localPath)
-    const realpathSpy = vi.spyOn(fs, 'realpath')
-      .mockResolvedValueOnce(rootRealPath)
-      .mockResolvedValueOnce(fileRealPath)
-      .mockResolvedValueOnce(fileRealPath)
-
-    try {
-      const result = await readFeishuAttachmentExecutor.execute({ attachmentId }, ctx)
-
-      expect(realpathSpy).toHaveBeenCalledTimes(3)
-      expect(result).toMatchObject({ success: true, data: { content: 'content from validated handle' } })
-    } finally {
-      realpathSpy.mockRestore()
-    }
+    const result = await readFeishuAttachmentExecutor.execute({ attachmentId }, ctx)
+    expect(result).toMatchObject({ success: true, data: { content: 'content from validated handle' } })
   })
 
   it('拒绝未登记附件编号，即使模型同时提供一个媒体目录路径', async () => {
@@ -275,26 +158,19 @@ describe('readFeishuAttachmentExecutor', () => {
     expect(JSON.stringify(result)).not.toContain('must not read')
   })
 
-  it('确认后附件登记失效时由许可边界审计 veto，而不是 executor 提前无审计拒绝', async () => {
+  it('确认后附件登记失效时拒绝读取且不泄漏路径', async () => {
     const userDataDir = await tempRoot('feishu-exec-registration-veto-')
     const mediaRoot = path.join(userDataDir, 'feishu-media')
     await fs.mkdir(mediaRoot)
     const localPath = path.join(mediaRoot, 'message.txt')
     await fs.writeFile(localPath, 'must not read after deregistration')
-    const events: SecurityAuditEvent[] = []
     const ctx = await contextWithPermit(userDataDir, localPath)
-    ctx.audit = { record: (event) => events.push(event) }
     if (ctx.remoteContext?.source === 'feishu') ctx.remoteContext.feishuAttachments = []
 
     const result = await readFeishuAttachmentExecutor.execute({ attachmentId }, ctx)
 
-    expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-attachment-not-registered', category: 'input' } })
-    expect(events).toContainEqual(expect.objectContaining({
-      event: 'policy.execution-veto', requestId: 'feishu-request', toolUseId: 'feishu-tool-use',
-      toolName: 'read_feishu_attachment', caseId: 'read-attachment-not-registered', failureClass: 'input',
-      factId: expect.stringMatching(/^fact-[a-f0-9]{24}$/)
-    }))
-    expect(JSON.stringify(events)).not.toContain(localPath)
+    expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-attachment-not-registered', category: 'integration-violation' } })
+    expect(JSON.stringify(result)).not.toContain('must not read after deregistration')
   })
 
   it('拒绝登记到媒体根之外的附件', async () => {

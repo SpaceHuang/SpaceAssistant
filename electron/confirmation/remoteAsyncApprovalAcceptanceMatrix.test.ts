@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { inspectRemoteAsyncApprovalAcceptanceMatrix } from './remoteAsyncApprovalAcceptanceMatrix'
+﻿import { describe, expect, it } from 'vitest'
+import { inspectRemoteAsyncApprovalAcceptanceMatrix } from '../testSupport/remoteAsyncApprovalAcceptanceMatrix'
 
 describe('remote asynchronous approval acceptance matrix', () => {
   it('maps every security acceptance row to an existing local test file and named case', () => {

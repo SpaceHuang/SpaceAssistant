@@ -22,7 +22,6 @@ vi.mock('./ripgrepBinary', async (importActual) => {
 
 import { FileStateCache } from '../fileStateCache'
 import { DEFAULT_TOOLS_CONFIG } from '../../src/shared/domainTypes'
-import { buildReadExecutionPermit } from '../confirmation/readExecutionPermit'
 import type { ToolExecutionContext } from './types'
 import { grepExecutor } from './builtinExecutors'
 
@@ -52,20 +51,28 @@ describe('I1/I2：searchScope 序列化形态（§7.11 子项 3，AC-44）', () 
     toolsConfig: { ...DEFAULT_TOOLS_CONFIG, fileCheckpointingEnabled: false }
   })
 
-  const attachDirPermit = async (ctx: ToolExecutionContext, input: Record<string, unknown>): Promise<void> => {
+  const attachDirPermit = async (ctx: ToolExecutionContext, _input: Record<string, unknown>): Promise<void> => {
     const stat = await fs.stat(tmpDir)
-    ctx.readExecutionPermit = buildReadExecutionPermit({
-      requestId: ctx.requestId!, toolUseId: ctx.toolUseId!, toolName: 'grep', input,
-      facts: [{ factId: `fact-${tmpDir}`, decisionRuleId: 'read-target-workdir-allow', normalizedPath: tmpDir, zone: 'workdir-normal', targetKind: 'directory', scope: 'subtree', identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs } }]
-    })
+    ctx.approvedPathScope = {
+      factId: `fact-${tmpDir}`,
+      decisionRuleId: 'read-target-workdir-allow',
+      normalizedPath: tmpDir,
+      zone: 'workdir-normal',
+      targetKind: 'directory',
+      identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs }
+    }
   }
 
-  const attachFilePermit = async (ctx: ToolExecutionContext, input: Record<string, unknown>, file: string): Promise<void> => {
+  const attachFilePermit = async (ctx: ToolExecutionContext, _input: Record<string, unknown>, file: string): Promise<void> => {
     const stat = await fs.stat(file)
-    ctx.readExecutionPermit = buildReadExecutionPermit({
-      requestId: ctx.requestId!, toolUseId: ctx.toolUseId!, toolName: 'grep', input,
-      facts: [{ factId: `fact-${file}`, decisionRuleId: 'read-target-workdir-allow', normalizedPath: file, zone: 'workdir-normal', targetKind: 'file', identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs } }]
-    })
+    ctx.approvedPathScope = {
+      factId: `fact-${file}`,
+      decisionRuleId: 'read-target-workdir-allow',
+      normalizedPath: file,
+      zone: 'workdir-normal',
+      targetKind: 'file',
+      identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs }
+    }
   }
 
   const writeFixture = async (body: string): Promise<string> => {

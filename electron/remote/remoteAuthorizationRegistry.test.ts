@@ -12,7 +12,6 @@ import { confirmationAuthorizationRegistry } from '../confirmation/confirmationA
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 import { createDeferredResumeRequestStore } from '../confirmation/deferredResumeRequestStore'
 import { createSession } from '../database/operations'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
 import { createDeferredResumeCoordinator } from './deferredResumeCoordinator'
 
@@ -329,7 +328,7 @@ describe('RemoteAuthorizationRegistry', () => {
     const todo = todoStore.create({ todoId: 'cascade-todo', invocationId: 'cascade-invocation', channel: 'wechat', identityKey: 'identity',
       ownerId: 'owner', authorizationEpoch: 1, rule, workflowId: 'wf', taskId: 'task', stepId: 'step', planRevision: 1,
       originSessionId: sessionId, createdAt: 1, expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(temp.db)
+    const intents = (() => { const _ts = createDeferredTodoStore(temp.db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
     intents.linkTodo(todo.invocationId, todo.todoId)

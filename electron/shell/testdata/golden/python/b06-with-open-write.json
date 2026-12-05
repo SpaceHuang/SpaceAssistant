@@ -1,8 +1,0 @@
-{
-  "id": "b06-with-open-write",
-  "group": "previously-failed",
-  "patternIds": [
-    "A8"
-  ],
-  "coverage": "complete"
-}

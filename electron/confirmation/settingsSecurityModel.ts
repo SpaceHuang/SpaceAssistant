@@ -1,5 +1,4 @@
 import type {
-  DecisionCacheEntry,
   ExecutionLane,
   PolicyRule
 } from '../../src/shared/confirmation/types'
@@ -24,8 +23,6 @@ export type SettingsSecurityModel = SecuritySettingsModelPayload
 export function buildSettingsSecurityModel(args: {
   packages: Partial<Record<ExecutionLane, PolicyPackage>>
   policyRevisions?: Partial<Record<'desktop' | 'im', number>>
-  deniedTools: string[]
-  cache: DecisionCacheEntry[]
   rules: SecuritySettingsRuleView[]
   retentionDays: number
   haveAuditLog: boolean
@@ -38,8 +35,6 @@ export function buildSettingsSecurityModel(args: {
       feishu: args.packages.feishu ?? DEFAULT_POLICY_PACKAGES.feishu,
       automation: args.packages.automation ?? DEFAULT_POLICY_PACKAGES.automation
     },
-    deniedTools: args.deniedTools,
-    memoryEntries: args.cache,
     audit: { retentionDays: args.retentionDays, haveAuditLog: args.haveAuditLog },
     rules: args.rules
   }

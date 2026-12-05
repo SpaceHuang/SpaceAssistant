@@ -1,8 +1,8 @@
 import os from 'os'
 import path from 'path'
 import { describe, expect, it } from 'vitest'
-import { getBuiltinSensitivePrefixes, getEffectiveSensitivePrefixes, isProtectedShellPath, isSensitivePath, matchSensitive } from './shellSensitivePaths'
-import { classifyPath } from '../confirmation/extractors/pathClassifier'
+import { getBuiltinSensitivePrefixes, getEffectiveSensitivePrefixes, isProtectedShellPath, isSensitivePath, matchSensitive } from '../pathSecurity'
+import { classifyPath } from '../pathSecurity'
 
 describe('shellSensitivePaths', () => {
   it('includes ssh and userData prefixes', () => {

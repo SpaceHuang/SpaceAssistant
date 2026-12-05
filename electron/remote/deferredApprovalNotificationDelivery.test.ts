@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { createTempDatabase } from '../database/testHelpers'
 import { getDbConnection, openDatabase } from '../database'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createDeferredApprovalNotificationDelivery } from './deferredApprovalNotificationDelivery'
 import { commitImPolicySnapshot } from '../confirmation/imPolicyStore'
 
@@ -15,7 +14,7 @@ function seed(db: ReturnType<typeof openDatabase>) {
     identityKey: 'delivery-chat', ownerId: 'delivery-owner', authorizationEpoch: 8,
     rule: { ruleId: 'write', factsHash: 'b'.repeat(64) }, workflowId: 'workflow', taskId: 'task', stepId: 'step', planRevision: 3,
     originSessionId: 'delivery-session', createdAt: now, expiresAt: now + 60_000 }).todo
-  const intentStore = createSecurityActionIntentStore(db)
+  const intentStore = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
   intentStore.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId: todo.originSessionId,
     workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
   intentStore.linkTodo(todo.invocationId, todo.todoId)
@@ -41,7 +40,7 @@ describe('deferred approval notification delivery reconciliation contract', () =
 
     const reopened = openDatabase(temp.dbPath)
     const todoStore = createDeferredTodoStore(reopened)
-    const intentStore = createSecurityActionIntentStore(reopened)
+    const intentStore = (() => { const _ts = createDeferredTodoStore(reopened); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     const adapter = { send: vi.fn().mockResolvedValue({ messageId: 'reopened-message' }) }
     const delivery = createDeferredApprovalNotificationDelivery({ db: reopened, todoStore, intentStore, adapter,
       allocateShortCode: () => '12', audit: vi.fn() })

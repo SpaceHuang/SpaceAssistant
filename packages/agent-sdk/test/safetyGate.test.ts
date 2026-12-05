@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CapabilityRegistry } from '../src/capability'
 import { SafetyGate } from '../src/safetyGate'
-import { InMemorySafetyPermitStore } from '../src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../src/executionPermit'
 
 const binding = {
   requestId: 'req', turnId: 'turn', invocationId: 'inv', toolCallId: 'call', capabilityId: 'files.write',
@@ -16,7 +16,7 @@ describe('CapabilityRegistry and SafetyGate', () => {
       kind: 'allow' as const,
       authorizationVersion: current.authorizationVersion
     }))
-    const gate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), resolvePolicy: () => ({ evaluate }) })
+    const gate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), resolvePolicy: () => ({ evaluate }) })
     await gate.evaluate(binding)
     expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({ invocationId: 'inv', capabilityId: 'files.write', authorizationVersion: 'v1' }))
   })
@@ -24,7 +24,7 @@ describe('CapabilityRegistry and SafetyGate', () => {
   it('fails closed for unknown and known unauthorized capabilities', async () => {
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['files.write'])
-    const gate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'allow', authorizationVersion: 'v1' }) } })
+    const gate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'allow', authorizationVersion: 'v1' }) } })
     await expect(gate.authorize({ ...binding, capabilityId: 'not.listed' })).resolves.toMatchObject({ kind: 'deny', reasonCode: 'UNKNOWN_CAPABILITY' })
     capabilities.define('inv', ['files.write'], [])
     await expect(gate.authorize(binding)).resolves.toMatchObject({ kind: 'deny', reasonCode: 'UNAUTHORIZED_CAPABILITY' })
@@ -33,7 +33,7 @@ describe('CapabilityRegistry and SafetyGate', () => {
   it('issues a permit only after host policy allows a known capability', async () => {
     const capabilities = new CapabilityRegistry()
     capabilities.define('inv', ['files.write'])
-    const gate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: { evaluate: async () => ({ kind: 'allow', authorizationVersion: 'v1' }) } })
+    const gate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: { evaluate: async () => ({ kind: 'allow', authorizationVersion: 'v1' }) } })
     const decision = await gate.authorize(binding)
     expect(decision.kind).toBe('allow')
     if (decision.kind === 'allow') expect(decision.permitId).toMatch(/^[a-f0-9]{48}$/)

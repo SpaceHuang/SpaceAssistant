@@ -13,8 +13,7 @@ import { FileStateCache } from '../fileStateCache'
 import { DEFAULT_TOOLS_CONFIG, DEFAULT_WIKI_CONFIG, type WikiConfig } from '../../src/shared/domainTypes'
 import type { ToolExecutionContext } from './types'
 import { editFileExecutor, writeFileExecutor } from './builtinExecutors'
-import { probeWritePathFact, type WritePathProbeInput } from '../confirmation/extractors/writePathFacts'
-import { buildWriteExecutionPermit } from '../confirmation/writeExecutionPermit'
+import { probeWritePathFact, type WritePathProbeInput } from '../pathSecurity'
 import { canCreateSymlinks } from '../../src/test/symlinkCapability'
 import { pendingWikiWriteCount } from '../wiki/wikiWriteMutex'
 
@@ -92,15 +91,18 @@ async function attachWritePermit(
     }
   }
   const fact = await probeWritePathFact(probeInput)
-  ctx.writeExecutionPermit = buildWriteExecutionPermit({
-    requestId: ctx.requestId,
-    toolUseId: ctx.toolUseId,
-    toolName,
-    input: toolInput,
-    target: fact,
+  ctx.approvedPathScope = {
+    normalizedPath: fact.normalizedPath,
+    zone: fact.zone,
+    targetKind: fact.targetKind,
     decisionRuleId: 'test-write',
-    approval: 'auto-allow'
-  })
+    approval: 'auto-allow',
+    parentReal: fact.parentReal,
+    parentIdentity: fact.parentIdentity,
+    ...(fact.identity ? { identity: fact.identity } : {}),
+    ...(fact.vocabularyPath ? { vocabularyPath: fact.vocabularyPath } : {}),
+    ...(fact.scopeBase ? { scopeBase: fact.scopeBase } : {})
+  }
 }
 
 describe('执行层写挂载（T1.6/T1.7）', () => {

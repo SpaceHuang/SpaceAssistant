@@ -1,7 +1,8 @@
-import { spawn, type ChildProcess } from 'child_process'
+import type { ChildProcess } from 'node:child_process'
 import { createHash } from 'crypto'
 import path from 'path'
-import { processTreeKiller, spawnCommandSafe } from '../spawnUtil'
+import { processTreeKiller } from '../spawnUtil'
+import { defaultUnsandboxedHostProvider } from '../runtime/unsandboxedHostProvider'
 import { describeExitCode, describeExitCodeDetails, describeHresult } from '../shell/shellExitCodes'
 import { logShellAgentEvent } from '../shell/shellAgentLogger'
 import { planShellExec, type ShellSpawnSpec } from '../shell/shellExecPlan'
@@ -346,14 +347,16 @@ export async function executePreparedShellExecution(
       if (lifecycle.finalize(reason, result)) resolve(result)
     }
     spawnAtMs = Date.now()
-    proc = spawn(spec.executable, spec.args, {
+    proc = (ctx.sandboxProvider ?? defaultUnsandboxedHostProvider).exec({
+      command: spec.executable,
+      args: spec.args,
       cwd: prepared.cwd,
       env,
       stdio: [...prepared.spawnStdio],
       windowsHide: true,
       shell: false,
       detached: process.platform === 'darwin'
-    })
+    }) as ChildProcess
     managedProcess = beginManagedProcess({ sessionId: ctx.sessionId, toolName: 'run_shell' })
     if (proc.pid) sendProgressSafely({ message: '进程已启动', processPid: proc.pid, processGroupId: process.platform === 'darwin' ? proc.pid : undefined, processOwnerToken: `${ctx.requestId}:${ctx.toolUseId}` })
     const supervisor = new ProcessSupervisor(proc, processTreeKiller)
@@ -739,17 +742,28 @@ export async function testShellExecutable(
     shellId: path.basename(executable)
   }
   const execPlan = planShellExec(process.platform === 'win32' ? 'echo ok' : 'echo ok', cwd, spec)
-  const spawned = spawnCommandSafe(spec.executable, execPlan.spawnArgs, { cwd: execPlan.cwd, env: buildShellEnv() })
-  if ('error' in spawned) return { ok: false, error: spawned.error }
+  let proc: ChildProcess
+  try {
+    proc = defaultUnsandboxedHostProvider.exec({
+      command: spec.executable,
+      args: execPlan.spawnArgs,
+      cwd: execPlan.cwd,
+      env: buildShellEnv(),
+      windowsHide: true,
+      shell: false
+    }) as ChildProcess
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
+  }
   return new Promise((resolve) => {
     const outBufs: Buffer[] = []
-    spawned.proc.stdout?.on('data', (b: Buffer) => {
+    proc.stdout?.on('data', (b: Buffer) => {
       outBufs.push(b)
     })
-    spawned.proc.on('close', (code) => {
+    proc.on('close', (code) => {
       const { text } = decodeChildOutput(Buffer.concat(outBufs), { contract: defaultContractForPlatform() })
       resolve(code === 0 && text.includes('ok') ? { ok: true } : { ok: false, error: `退出码 ${code}` })
     })
-    spawned.proc.on('error', (e) => resolve({ ok: false, error: e.message }))
+    proc.on('error', (e) => resolve({ ok: false, error: e.message }))
   })
 }

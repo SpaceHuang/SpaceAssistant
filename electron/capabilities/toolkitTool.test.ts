@@ -8,9 +8,8 @@ import { executeRegisteredTool } from '../tools/toolInvocationCoordinator'
 import type { ToolExecutorResult } from '../tools/types'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry as AgentCapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
 import { TypedToolRegistry } from '../tools/plannedToolRegistry'
@@ -234,11 +233,8 @@ describe('toolkit prepared registrations', () => {
     typed.register(createToolkitCallTool(capabilityRegistry))
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest('toolkit-revoke-request', 'desktop', 'toolkit-revoke-turn')
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const tools = createRegisteredAgentTurnTools({
-      requestId: 'toolkit-revoke-request', turnId: 'toolkit-revoke-turn', registry: typed, permits, admission,
-      toolRevocations: revocations,
+    const permits = new InMemoryExecutionPermitStore()    const tools = createRegisteredAgentTurnTools({
+      requestId: 'toolkit-revoke-request', turnId: 'toolkit-revoke-turn', registry: typed, permits, toolRevocations: revocations,
       createExecutionContext: () => ({
         workDir: '/work', userDataDir: '/user', sessionId: 'session', requestId: 'toolkit-revoke-request',
         sendProgress: () => undefined, signal: new AbortController().signal, fileStateCache: new Map(),
@@ -278,7 +274,7 @@ describe('toolkit prepared registrations', () => {
       expect(sideEffectCompleted).toBe(false)
       releaseHandler()
       await vi.waitFor(() => expect(sideEffectCompleted).toBe(true))
-      expect(admission.activeLeaseCount('toolkit-revoke-request')).toBe(0)
+      expect(permits.activeLeaseCount('toolkit-revoke-request')).toBe(0)
     } finally {
       releaseHandler()
     }

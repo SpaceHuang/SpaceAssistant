@@ -13,8 +13,6 @@ import { LANE_PROFILES } from '../../../shared/policy/policyPackages'
 
 const MODEL: SecuritySettingsModelPayload = {
   packages: { desktop: 'standard', wechat: 'standard', feishu: 'standard', automation: 'standard' },
-  deniedTools: [],
-  memoryEntries: [],
   audit: { retentionDays: 180, haveAuditLog: true },
   rules: [
     {

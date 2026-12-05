@@ -11,7 +11,6 @@ import { createRunScriptRegisteredTool, RunScriptExecutionUncertainError } from 
 import { executeRegisteredTool } from './toolInvocationCoordinator'
 import { createPermitBoundCoordinatorDispatch } from './permitBoundCoordinatorDispatch'
 import { buildScriptExecutionEnv, stableScriptMaterialDigest } from '../processOutputEncoding'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 
 
 /**
@@ -168,9 +167,7 @@ describe('run_script language dispatch', () => {
 
   it('script revoke after dispatch claim aborts the execution lease signal and settles', async () => {
     const registry = new ToolRevocationRegistry()
-    registry.registerToolRevocationRequest('script-running', 'desktop', 'turn')
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const input = { language: 'python', code: 'print("running")' }
+    registry.registerToolRevocationRequest('script-running', 'desktop', 'turn')    const input = { language: 'python', code: 'print("running")' }
     const execution = vi.fn(async (_input: unknown, context: { signal: AbortSignal }) => {
       await new Promise<void>((resolve) => context.signal.addEventListener('abort', () => resolve(), { once: true }))
       return { success: false, error: 'SCRIPT_CANCELLED' }
@@ -205,7 +202,7 @@ describe('run_script language dispatch', () => {
     await expect(result).rejects.toMatchObject({ name: 'ToolExecutionAfterDispatchError' })
     expect(execution).toHaveBeenCalledOnce()
     expect(leaseSignal?.aborted).toBe(true)
-    expect(admission.activeLeaseCount('script-running')).toBe(0)
+    expect(permits.activeLeaseCount('script-running')).toBe(0)
   })
 
   it('interpreter settings changed after preparation reject before dispatch and executor', async () => {

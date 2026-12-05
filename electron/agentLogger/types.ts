@@ -187,9 +187,5 @@ export type AgentLogEventName =
   | 'retention.agentLogs.crossday_prune_failed'
   | 'usageStats.retention.cleaned'
   | 'usageStats.backfill.completed'
-  | 'treesitter.init.failed'
-  | 'treesitter.selfcheck.failed'
-  | 'treesitter.selfcheck.passed'
-  | 'treesitter.parse.not_ready'
 
 export type AgentLogFields = Record<string, unknown>

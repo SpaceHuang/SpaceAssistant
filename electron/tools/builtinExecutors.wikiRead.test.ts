@@ -11,8 +11,7 @@ import { FileStateCache } from '../fileStateCache'
 import { DEFAULT_TOOLS_CONFIG, DEFAULT_WIKI_CONFIG } from '../../src/shared/domainTypes'
 import type { ToolExecutionContext } from './types'
 import { listDirectoryExecutor, readFileExecutor } from './builtinExecutors'
-import { probeReadPathFact } from '../confirmation/extractors/readPathFacts'
-import { buildReadExecutionPermit } from '../confirmation/readExecutionPermit'
+import { probeReadPathFact } from '../pathSecurity'
 
 const dirs: string[] = []
 
@@ -82,23 +81,16 @@ async function attachMountedReadPermit(
   const targetKind = toolName === 'list_directory' && (fact.targetKind === 'directory' || fact.resolvedKind === 'directory')
     ? 'directory'
     : fact.targetKind
-  ctx.readExecutionPermit = buildReadExecutionPermit({
-    requestId: ctx.requestId,
-    toolUseId: ctx.toolUseId,
-    toolName,
-    input: { path: rawPath },
-    facts: [{
-      factId: `fact-${fact.normalizedPath}`,
-      decisionRuleId: 'test-mounted-read',
-      normalizedPath: fact.normalizedPath,
-      zone: fact.zone,
-      targetKind,
-      ...(fact.resolvedKind ? { resolvedKind: fact.resolvedKind } : {}),
-      ...(fact.identity ? { identity: fact.identity } : {}),
-      ...(toolName === 'list_directory' ? { scope: 'direct-entries' as const } : {}),
-      vocabularyPath
-    }]
-  })
+  ctx.approvedPathScope = {
+    factId: `fact-${fact.normalizedPath}`,
+    decisionRuleId: 'test-mounted-read',
+    normalizedPath: fact.normalizedPath,
+    zone: fact.zone,
+    targetKind,
+    scopeBase: resolution.realBase,
+    ...(fact.identity ? { identity: fact.identity } : {}),
+    vocabularyPath
+  }
 }
 
 describe('执行层读挂载（T1.8）', () => {
@@ -129,24 +121,15 @@ describe('执行层读挂载（T1.8）', () => {
 
   it('T1.8③ 未挂载读不变：workDir 内文件照常', async () => {
     const { workDir, ctx } = await setupWorld()
-    await fs.writeFile(path.join(workDir, 'plain.txt'), 'plain text')
-    const { attachTestReadPermit } = await import('./readPermitTestUtils')
-    const input = { path: 'plain.txt' }
-    await attachTestReadPermit('read_file', input, ctx)
-
+    await fs.writeFile(path.join(workDir, 'plain.txt'), 'plain text')    const input = { path: 'plain.txt' }
     const res = await readFileExecutor.execute(input, ctx)
     expect(res.success).toBe(true)
     expect((res.data as { content: string }).content).toBe('plain text')
   })
 
-  it('T1.8④ permit target 携带 vocabularyPath（validate 通过；卡片展示由信号层断言）', async () => {
+  it('T1.8④ approvedPathScope 携带 vocabularyPath', async () => {
     const { ctx } = await setupWorld()
     await attachMountedReadPermit('read_file', 'llm-wiki/wiki/page.md', ctx, 'llm-wiki/wiki/page.md')
-    expect(ctx.readExecutionPermit?.targets[0]?.vocabularyPath).toBe('llm-wiki/wiki/page.md')
-    // 非法 vocabularyPath 被 buildReadExecutionPermit 拒绝
-    expect(() => buildReadExecutionPermit({
-      requestId: 'r', toolUseId: 't', toolName: 'read_file', input: { path: 'x' },
-      facts: [{ factId: 'f', decisionRuleId: 'rule', normalizedPath: 'C:\\x', zone: 'workdir-normal', targetKind: 'file', vocabularyPath: '' }]
-    })).toThrow()
+    expect(ctx.approvedPathScope?.vocabularyPath).toBe('llm-wiki/wiki/page.md')
   })
 })

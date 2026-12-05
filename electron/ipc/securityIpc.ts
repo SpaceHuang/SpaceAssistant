@@ -4,11 +4,19 @@ import { randomUUID } from 'node:crypto'
 import type { AppIpcContext } from '../appIpc'
 import type { IpcMain } from 'electron'
 import { ErrorCodes } from '../../src/shared/errorCodes'
-import { getSecurityAuditLog, setSecurityAuditRetentionDays } from '../confirmation/audit'
+import { getSecurityAuditLog, getSecurityAuditLogDir, setSecurityAuditRetentionDays } from '../confirmation/audit'
 import { logAgentEvent } from '../agentLogger/agentLogger'
 import { makeRecordSettings, makePushExposureToolsChanged } from './ipcShared'
-import { readSecurityAuditRetentionDays } from '../confirmation/policyRulesRuntime'
-import { readToolsConfig } from './ipcShared'
+import * as runtime from '../confirmation/policyRulesRuntime'
+import * as model from '../confirmation/settingsSecurityModel'
+import { DEFAULT_POLICY_RULES } from '../../src/shared/policy/defaultRules'
+import { recordSettingsChange } from '../confirmation/settingsAudit'
+import { isPolicyPackage, isPackageAvailableForLane, validateRuleOverride } from '../../src/shared/policy/policyPackages'
+import { AuditedDecisionCache } from '../confirmation/auditedDecisionCache'
+import { querySecurityAuditLog } from '../confirmation/securityAuditReader'
+import { listTrustedCommands, addTrustedCommand, removeTrustedCommands, cleanExpiredTrustedCommands } from '../shell/shellCommandTrust'
+import { testShellExecutable } from '../tools/runShellExecutor'
+import { openTerminalAtCwd } from '../browser/openTerminalAtCwd'
 import { revokeAllLegacyTrust, revokeLegacyTrustForCacheKey } from '../confirmation/legacyTrustRevocation'
 import { shell } from 'electron'
 import { getDefaultAgentRuntime } from '../runtime/agentRuntimeDefaults'
@@ -19,8 +27,6 @@ const recordSettings = makeRecordSettings(ctx)
 const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
 
   ipcMain.handle('shell:manage-trusted-commands', async (_e, payload: unknown) => {
-    const { listTrustedCommands, addTrustedCommand, removeTrustedCommands, cleanExpiredTrustedCommands } =
-      await import('../shell/shellCommandTrust')
     const action = payload && typeof payload === 'object' ? (payload as { action?: string }).action : ''
     try {
       if (action === 'list') {
@@ -78,7 +84,6 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
       _event,
       payload: { executable?: string; argsPrefix?: string[] }
     ): Promise<{ ok: boolean; error?: string }> => {
-      const { testShellExecutable } = await import('../tools/runShellExecutor')
       const exe = typeof payload.executable === 'string' ? payload.executable.trim() : ''
       if (!exe) return { ok: false, error: ErrorCodes.SHELL_EXECUTABLE_REQUIRED }
       return testShellExecutable(exe, payload.argsPrefix, ctx.getWorkDir())
@@ -108,12 +113,11 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
     'shell:open-terminal',
     async (_e, payload: { cwd?: string }): Promise<{ ok: true } | { ok: false; error: string }> => {
       const cwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : ctx.getWorkDir()
-      const { openTerminalAtCwd } = await import('../browser/openTerminalAtCwd')
       return openTerminalAtCwd(cwd, ctx.getBrowserDetectContext(), { allowedWorkDir: ctx.getWorkDir() })
     }
   )
 
-  setSecurityAuditRetentionDays(readSecurityAuditRetentionDays(ctx.db))
+  setSecurityAuditRetentionDays(runtime.readSecurityAuditRetentionDays(ctx.db))
 
   const publishAuthorizationChange = (lane: 'desktop' | 'wechat' | 'feishu' | 'automation'): void => {
     getDefaultAgentRuntime().policyAuthorizationChanges.publish(lane)
@@ -123,26 +127,12 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
     for (const lane of lanes) if (!rule.match?.lane?.length || rule.match.lane.includes(lane)) publishAuthorizationChange(lane)
   }
 
-  const securityDeps = async () => {
-    const runtime = await import('../confirmation/policyRulesRuntime')
-    const model = await import('../confirmation/settingsSecurityModel')
-    const auditMod = await import('../confirmation/audit')
-    const { DEFAULT_POLICY_RULES } = await import('../../src/shared/policy/defaultRules')
-    const { recordSettingsChange } = await import('../confirmation/settingsAudit')
-    return { runtime, model, auditMod, DEFAULT_POLICY_RULES, recordSettingsChange }
-  }
-
   ipcMain.handle('security:get-settings-model', async () => {
-    const { runtime, model, auditMod, DEFAULT_POLICY_RULES } =
-      await securityDeps()
     const securityStorage = ctx.securitySettingsStorage
     if (!securityStorage) throw new Error('security settings storage is not configured')
-    const tools = readToolsConfig(ctx.db)
     return { ...model.buildSettingsSecurityModel({
       packages: runtime.readPolicyPackages(ctx.db),
       policyRevisions: { desktop: runtime.readDesktopPolicyRevision(ctx.db) },
-      deniedTools: tools.deniedTools,
-      cache: securityStorage.listDecisionCache(),
       rules: model.toRuleViews(
         DEFAULT_POLICY_RULES,
         runtime.readDesktopPolicyOverrides(ctx.db),
@@ -150,7 +140,7 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
         runtime.readDesktopMigratedLegacyDisabledRuleIds(ctx.db)
       ),
       retentionDays: runtime.readSecurityAuditRetentionDays(ctx.db),
-      haveAuditLog: auditMod.getSecurityAuditLogDir() != null
+      haveAuditLog: getSecurityAuditLogDir() != null
     }), reviewScopeLifetime: getDefaultAgentRuntime().reviewScopeCache.getDefaultLifetime() }
   })
 
@@ -165,7 +155,6 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
     if (!saved) return { ok: false as const, error: 'failed to save review scope lifetime' }
     ctx.db.flushSave()
     try {
-      const { recordSettingsChange } = await import('../confirmation/settingsAudit')
       recordSettingsChange(getSecurityAuditLog(), { kind: 'policy-change', lane: 'desktop', sessionId: 'settings',
         key: 'reviewScope.defaultLifetime', before, after: lifetime })
     } catch { /* settings value is already committed */ }
@@ -175,8 +164,6 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
   ipcMain.handle(
     'security:set-policy-package',
     async (_e, payload: { lane?: unknown; package?: unknown; expectedRevision?: unknown }) => {
-      const { runtime, recordSettingsChange } = await securityDeps()
-      const { isPolicyPackage } = await import('../../src/shared/policy/policyPackages')
       const lane = payload?.lane
       const pkg = payload?.package
       if (lane !== 'desktop' && lane !== 'wechat' && lane !== 'feishu' && lane !== 'automation') {
@@ -184,7 +171,6 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
       }
       if (!isPolicyPackage(pkg)) return { ok: false as const, error: 'invalid package' }
       // §2.1 档位可用性（B2）：本链路不提供的档位拒绝（automation 仅 standard）
-      const { isPackageAvailableForLane } = await import('../../src/shared/policy/policyPackages')
       if (!isPackageAvailableForLane(lane, pkg)) {
         return { ok: false as const, error: `package ${String(pkg)} not available for lane ${lane}` }
       }
@@ -231,8 +217,6 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
   ipcMain.handle(
     'security:set-rule-override',
     async (_e, payload: { ruleId?: unknown; action?: unknown; lane?: unknown; params?: unknown; expectedRevision?: unknown }) => {
-      const { DEFAULT_POLICY_RULES, recordSettingsChange } = await securityDeps()
-      const { validateRuleOverride } = await import('../../src/shared/policy/policyPackages')
       const securityStorage = ctx.securitySettingsStorage
       if (!securityStorage) throw new Error('security settings storage is not configured')
       const ruleId = typeof payload?.ruleId === 'string' ? payload.ruleId : ''
@@ -282,7 +266,6 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
   )
 
   ipcMain.handle('security:remove-rule-override', async (_e, payload: { ruleId?: unknown; expectedRevision?: unknown }) => {
-    const { DEFAULT_POLICY_RULES, recordSettingsChange } = await securityDeps()
     const securityStorage = ctx.securitySettingsStorage
     if (!securityStorage) throw new Error('security settings storage is not configured')
     const ruleId = typeof payload?.ruleId === 'string' ? payload.ruleId : ''
@@ -327,13 +310,25 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
   })
 
   ipcMain.handle('security:clear-cache', async (_e, payload: { key?: unknown }) => {
-    const { canonicalKeyJson } = await import('../confirmation/sqliteDecisionCache')
     const cache = ctx.securitySettingsStorage
     if (!cache) throw new Error('security settings storage is not configured')
     const audit = getSecurityAuditLog()
-    // 清除即"下次再问"（§7 第 4 区）；单条/全部均落 cache.clear 审计
+    const auditedCache = new AuditedDecisionCache({
+      cache: {
+        lookup: () => null,
+        record: () => undefined,
+        clear: (cacheKey) => cache.clearDecisionCache(cacheKey),
+        clearAll: () => cache.clearAllDecisionCache(),
+        clearAllSession: () => 0,
+        expireDormant: () => 0
+      },
+      audit,
+      sessionId: 'settings',
+      lane: 'desktop'
+    })
+    // 清除即"下次再问"（§7 第 4 区）；单条/全部均经 AuditedDecisionCache 落 cache.clear 审计
     const key = payload?.key && typeof payload.key === 'object' ? (payload.key as never) : null
-    const cleared = key ? cache.clearDecisionCache(key) : cache.clearAllDecisionCache()
+    const cleared = key ? auditedCache.clear(key) : auditedCache.clearAll()
     let reviewScopeCleared = false
     if (!key) {
       const scopeCache = getDefaultAgentRuntime().reviewScopeCache
@@ -347,21 +342,10 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
       ? revokeLegacyTrustForCacheKey(ctx.db, key)
       : revokeAllLegacyTrust(ctx.db)
     ctx.db.flushSave()
-    audit.record({
-      ts: Date.now(),
-      event: 'cache.clear',
-      lane: 'desktop',
-      sessionId: 'settings',
-      cacheKey: key ? canonicalKeyJson(key) : '*',
-      reason: key ? undefined : 'clear-all',
-      actor: 'user'
-    })
     return { ok: true as const, cleared, legacyRevoked, reviewScopeCleared }
   })
 
   ipcMain.handle('security:query-audit', async (_e, payload: unknown) => {
-    const { querySecurityAuditLog } = await import('../confirmation/securityAuditReader')
-    const { getSecurityAuditLogDir } = await import('../confirmation/audit')
     const dir = getSecurityAuditLogDir()
     const q = (payload && typeof payload === 'object' ? payload : {}) as {
       since?: number
@@ -389,12 +373,10 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
   })
 
   ipcMain.handle('security:get-audit-retention', async () => {
-    const { runtime } = await securityDeps()
     return runtime.readSecurityAuditRetentionDays(ctx.db)
   })
 
   ipcMain.handle('security:set-audit-retention', async (_e, payload: { days?: unknown }) => {
-    const { runtime, auditMod, recordSettingsChange } = await securityDeps()
     const days = typeof payload?.days === 'number' ? Math.floor(payload.days) : Number.NaN
     if (!Number.isFinite(days) || days < 1 || days > 3650) {
       return { ok: false as const, error: 'invalid retention days' }
@@ -402,7 +384,7 @@ const pushExposureToolsChanged = makePushExposureToolsChanged(ctx)
     const before = runtime.readSecurityAuditRetentionDays(ctx.db)
     runtime.writeSecurityAuditRetentionDays(ctx.db, days)
     ctx.db.flushSave()
-    auditMod.setSecurityAuditRetentionDays(days)
+    setSecurityAuditRetentionDays(days)
     if (before !== days) {
       recordSettingsChange(getSecurityAuditLog(), {
         kind: 'policy-change',
