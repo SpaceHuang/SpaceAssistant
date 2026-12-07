@@ -101,7 +101,7 @@ import { logAgentEvent } from './agentLogger/agentLogger'
 import { MemoryHistory } from '../packages/agent-sdk/src/history'
 import { rebuildClaudeMessagesFromHistory } from './runtime/canonicalHistory'
 import { getDefaultAgentRuntime } from './runtime/agentRuntimeDefaults'
-import { createHostedTurnHandoff } from './runtime/hostedTurnHandoff'
+import { createHostedTurnHandoff as createRawHostedTurnHandoff } from './runtime/hostedTurnHandoff'
 import { defineDirectTool, TypedToolRegistry } from './tools/plannedToolRegistry'
 import { HostedTurnFinalizedError } from './runtime/hostedTurnFinalization'
 import { throwIfChatCancelled, ChatCancelledError } from './chatCancelRegistry'
@@ -111,7 +111,7 @@ import path from 'node:path'
 import { SqliteAgentHistory } from './runtime/sqliteAgentHistory'
 import { createBuiltinToolRegistry } from './tools/builtinExecutors'
 import { editFileExecutor, writeFileExecutor } from './tools/builtinExecutors'
-import { createWriteFileRegisteredTools } from './tools/writeFileRegisteredTools'
+import type { ToolExecutionContext } from './tools/types'
 import { getDbConnection } from './database'
 import { createSession, appendMessage } from './database/operations'
 import { createOrGetAgentContinuation } from './runtime/agentContinuation'
@@ -119,8 +119,33 @@ import { createTurnCoordinatorStorage } from './sessionStorage/coordinator'
 import { TurnRuntime } from './turnRuntime'
 import { scheduleSessionTitleSuggestion } from './sessionTitleSuggest'
 
+function createTestHostedTurnHandoff(input: Parameters<typeof createRawHostedTurnHandoff>[0]) {
+  return createRawHostedTurnHandoff({
+    ...input,
+    confirmationAdapter: {
+      publish: vi.fn(),
+      cancel: vi.fn(),
+      createChannel: (_call, confirmation) => ({
+        request: async () => ({ kind: 'approved', answererKind: confirmation.answerer,
+          cause: confirmation.answerer === 'agent' ? 'agent-approved' : 'user-approved' }),
+        cancel: vi.fn()
+      })
+    }
+  })
+}
+
 function makeDb(): AppDatabase {
   return createMemoryAppDb('zh-CN')
+}
+
+function registerWriteExecutors(registry: TypedToolRegistry, executors: { writeFile: typeof writeFileExecutor; editFile: typeof editFileExecutor }): void {
+  for (const executor of [executors.writeFile, executors.editFile]) {
+    registry.register(defineDirectTool({
+      name: executor.name,
+      parseInput: (raw) => raw as Record<string, unknown>,
+      execute: (input, context) => executor.execute(input, { ...(context.runtimeContext as ToolExecutionContext), signal: context.signal })
+    }))
+  }
 }
 
 function makeStreamRounds(rounds: Array<{ content: unknown[]; stop_reason: string; usage?: Record<string, number> }>) {
@@ -289,7 +314,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
     assembled.ports.toolRevocations = undefined
     const history = new MemoryHistory()
     assembled.ports.history = history
-    const handoff = createHostedTurnHandoff({
+    const handoff = createTestHostedTurnHandoff({
       agentSdk: assembled.agentSdk as never,
       history,
       invocationId: assembled.invocation.trace.turnId,
@@ -377,9 +402,9 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
       assembled.ports.history = history
       assembled.ports.toolRevocations = undefined
       const registry = new TypedToolRegistry()
-      for (const registered of createWriteFileRegisteredTools({ writeFile: writeFileExecutor, editFile: editFileExecutor })) registry.register(registered)
+      registerWriteExecutors(registry, { writeFile: writeFileExecutor, editFile: editFileExecutor })
       const agentSdk = { ...assembled.agentSdk, createHostedTurnRuntime: (input: Parameters<typeof assembled.agentSdk.createHostedTurnRuntime>[0]) => assembled.agentSdk.createHostedTurnRuntime({ ...input, registry }) }
-      const handoff = createHostedTurnHandoff({ agentSdk: agentSdk as never, history, invocationId: 'batch-turn', turnId: 'batch-turn', routeId: providerRouteId })
+      const handoff = createTestHostedTurnHandoff({ agentSdk: agentSdk as never, history, invocationId: 'batch-turn', turnId: 'batch-turn', routeId: providerRouteId })
 
       await expect(runToolChatSession(assembled.invocation, assembled.ports, { onHostedTurnHandoff: handoff })).resolves.toMatchObject({ ok: true })
 
@@ -407,7 +432,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
       const runtime = getDefaultAgentRuntime()
       const sourceRegistry = new TypedToolRegistry()
       let writeExecutions = 0
-      for (const registered of createWriteFileRegisteredTools({ writeFile: {
+      registerWriteExecutors(sourceRegistry, { writeFile: {
         ...writeFileExecutor,
         execute: async (input, context) => {
           writeExecutions += 1
@@ -415,7 +440,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
           if (result.success) result.data = 'written exactly once'
           return result
         }
-      }, editFile: editFileExecutor })) sourceRegistry.register(registered)
+      }, editFile: editFileExecutor })
       let sourceProviderTurns = 0
       runtime.modelProviders.register({ routeId: providerRouteId, protocol: 'anthropic-messages', dialect: 'anthropic-messages-2023-06-01', adapterVersion: 'pi-ai@0.87.1', modelId: 'continuation-e2e' }, {
         providerId: 'continuation-source-provider',
@@ -431,7 +456,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
         }
       })
       const sourceSdk = { ...initial.agentSdk, createHostedTurnRuntime: (input: Parameters<typeof initial.agentSdk.createHostedTurnRuntime>[0]) => initial.agentSdk.createHostedTurnRuntime({ ...input, registry: sourceRegistry }) }
-      const sourceHandoff = createHostedTurnHandoff({ agentSdk: sourceSdk as never, history, invocationId: 'source-turn', turnId: 'source-turn', routeId: providerRouteId, sessionId: 'continuation-session' })
+      const sourceHandoff = createTestHostedTurnHandoff({ agentSdk: sourceSdk as never, history, invocationId: 'source-turn', turnId: 'source-turn', routeId: providerRouteId, sessionId: 'continuation-session' })
       await expect(runToolChatSession(initial.invocation, initial.ports, { onHostedTurnHandoff: sourceHandoff })).rejects.toThrow('simulated provider disconnect')
       expect(writeExecutions).toBe(1)
       expect(await fs.readFile(filePath, 'utf8')).toBe('persisted result')
@@ -484,7 +509,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
         appendBatch: targetHistory.appendBatch.bind(targetHistory),
         read: targetHistory.read.bind(targetHistory)
       }
-      const targetHandoff = createHostedTurnHandoff({ agentSdk: targetSdk as never, history: handoffHistory, invocationId: continuation.targetTurnId, turnId: continuation.targetTurnId, routeId: providerRouteId, sessionId: session.id, recoverProviderAttempt: targetRecovery })
+      const targetHandoff = createTestHostedTurnHandoff({ agentSdk: targetSdk as never, history: handoffHistory, invocationId: continuation.targetTurnId, turnId: continuation.targetTurnId, routeId: providerRouteId, sessionId: session.id, recoverProviderAttempt: targetRecovery })
 
       await expect(runToolChatSession(target.invocation, target.ports, { onHostedTurnHandoff: targetHandoff })).resolves.toMatchObject({ ok: true })
       expect(continuationProviderTurns).toBe(2)
@@ -535,7 +560,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
       createHostedTurnRuntime: (input: Parameters<typeof assembled.agentSdk.createHostedTurnRuntime>[0]) =>
         assembled.agentSdk.createHostedTurnRuntime({ ...input, registry: toolRegistry })
     }
-    const handoff = createHostedTurnHandoff({
+    const handoff = createTestHostedTurnHandoff({
       agentSdk: agentSdk as never, history: ports.history!, invocationId: invocation.trace.turnId,
       turnId: invocation.trace.turnId, routeId: providerRouteId, recoverProviderAttempt: assembled.agentSdk.recoverProviderAttempt
     })
@@ -581,7 +606,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
     ports.toolRevocations = undefined
     const history = new MemoryHistory()
     ports.history = history
-    const handoff = createHostedTurnHandoff({
+    const handoff = createTestHostedTurnHandoff({
       agentSdk: assembled.agentSdk as never, history, invocationId: invocation.trace.turnId,
       turnId: invocation.trace.turnId, routeId: providerRouteId, recoverProviderAttempt: assembled.agentSdk.recoverProviderAttempt
     })
@@ -637,7 +662,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
     const assembled = assembleInvocation(baseMaterials({ providerRouteId, effort: 'high' }))
     const { invocation, ports } = assembled
     ports.toolRevocations = undefined
-    const handoff = createHostedTurnHandoff({
+    const handoff = createTestHostedTurnHandoff({
       agentSdk: assembled.agentSdk as never, history: ports.history!, invocationId: invocation.trace.turnId,
       turnId: invocation.trace.turnId, routeId: providerRouteId, recoverProviderAttempt: assembled.agentSdk.recoverProviderAttempt
     })
@@ -670,7 +695,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
     const toolRegistry = new TypedToolRegistry()
     toolRegistry.register(defineDirectTool({ name: 'read_file', actionClass: 'read', parseInput: (raw) => raw as { path: string }, execute }))
     const agentSdk = { ...assembled.agentSdk, createHostedTurnRuntime: (input: Parameters<typeof assembled.agentSdk.createHostedTurnRuntime>[0]) => assembled.agentSdk.createHostedTurnRuntime({ ...input, registry: toolRegistry }) }
-    const handoff = createHostedTurnHandoff({ agentSdk: agentSdk as never, history: ports.history!, invocationId: invocation.trace.turnId, turnId: invocation.trace.turnId, routeId: providerRouteId, maxToolRounds: invocation.limits.maxToolRounds })
+    const handoff = createTestHostedTurnHandoff({ agentSdk: agentSdk as never, history: ports.history!, invocationId: invocation.trace.turnId, turnId: invocation.trace.turnId, routeId: providerRouteId, maxToolRounds: invocation.limits.maxToolRounds })
 
     await expect(runToolChatSession(invocation, ports, { onHostedTurnHandoff: handoff })).resolves.toMatchObject({ ok: false, error: 'TOOL_LOOP_MAX_ROUNDS_EXCEEDED(2)' })
     expect(providerTurns).toBe(3)
@@ -800,7 +825,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
       callCount += 1
       expect(input.request.messages).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'user', content: 'hello' })]))
       expect(input.authorizedToolNames).toBeInstanceOf(Set)
-      return createHostedTurnHandoff({
+      return createTestHostedTurnHandoff({
         agentSdk: assembled.agentSdk as never,
         history: ports.history!, invocationId: invocation.trace.turnId, turnId: invocation.trace.turnId, routeId: providerRouteId
       })(input as never)
@@ -894,7 +919,7 @@ describe('runToolChatSession(invocation, ports) 行为等价（P1）', () => {
       } })
       const assembled = assembleInvocation(baseMaterials({ lane, providerRouteId }))
       const failure = new Error('Hosted Runtime composition unavailable')
-      const handoff = createHostedTurnHandoff({
+      const handoff = createTestHostedTurnHandoff({
         agentSdk: { createHostedTurnRuntime: vi.fn(() => { throw failure }) },
         history: assembled.ports.history!,
         invocationId: assembled.invocation.trace.turnId,
@@ -985,7 +1010,7 @@ describe('thinking effort 档位与上游降级（§7.3 / §7.4）', () => {
       }))
       if (!ports.history) throw new Error('expected invocation History')
       const result = await runToolChatSession(invocation, ports, {
-        onHostedTurnHandoff: createHostedTurnHandoff({
+        onHostedTurnHandoff: createTestHostedTurnHandoff({
           agentSdk, history: ports.history, invocationId: `turn-${requestId}`, turnId: `turn-${requestId}`, routeId: providerRouteId,
           recoverProviderAttempt: agentSdk.recoverProviderAttempt
         })

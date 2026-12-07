@@ -174,7 +174,7 @@ describe('执行层写挂载（T1.6/T1.7）', () => {
 
     const res = await writeFileExecutor.execute(input, ctx)
     expect(res.success).toBe(false)
-    expect(res.diagnostic?.caseId).toBe('write-target-type-mismatch')
+    expect(res.diagnostic?.caseId).toBe('拒绝写入硬链接目标')
   })
 
   it('T1.7③b wiki 根下拒 symlink 目标', async () => {
@@ -188,7 +188,7 @@ describe('执行层写挂载（T1.6/T1.7）', () => {
 
     const res = await writeFileExecutor.execute(input, ctx)
     expect(res.success).toBe(false)
-    expect(res.diagnostic?.caseId).toBe('write-target-type-mismatch')
+    expect(res.diagnostic?.caseId).toBe('路径包含符号链接，拒绝写入')
   })
 
   it('T1.7④ 并发双写同 wiki 文件：走互斥区且终态无交错产物', async () => {

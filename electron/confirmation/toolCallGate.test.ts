@@ -117,7 +117,11 @@ describe('buildToolCallGateArgs', () => {
 describe('review scope cache gate integration', () => {
   it('only offers recursive directory grep reuse for a verified ordinary work-directory root', async () => {
     const root = await fs.realpath(await makeTempDir('grep-review-root-'))
-    vi.stubEnv('HOME', root)
+    const home = await makeTempDir('grep-review-home-')
+    vi.stubEnv('HOME', home)
+    for (const key of Object.keys(process.env).filter((name) => name === 'GIT_CONFIG_COUNT' || name === 'GIT_CONFIG_PARAMETERS' || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name))) {
+      vi.stubEnv(key, undefined)
+    }
     try {
       await fs.mkdir(path.join(root, 'child'))
       await fs.writeFile(path.join(root, 'child', 'note.txt'), 'needle')
@@ -165,7 +169,11 @@ describe('review scope cache gate integration', () => {
       const changedIgnoreContext = await evaluateToolCallGate(base({ ...askCommon, toolName: 'grep', toolInput: { path: 'child', pattern: 'needle', recursive: true } }))
       expect(changedIgnoreContext.decision.type).toBe('require-confirm')
       expect(changedIgnoreContext.approvedPathScope?.grepParentScope).toBeUndefined()
-    } finally { await fs.rm(root, { recursive: true, force: true }) }
+    } finally {
+      vi.unstubAllEnvs()
+      await fs.rm(root, { recursive: true, force: true })
+      await fs.rm(home, { recursive: true, force: true })
+    }
   })
 
   it.each(['desktop', 'feishu', 'wechat'] as const)('G-01 creates a user-only candidate through the normal %s gate', async (lane) => {

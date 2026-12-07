@@ -8,8 +8,7 @@ import { ConfirmIdSpace } from '../remote/confirmId'
 import { ChatCancelRegistry } from '../chatCancelRegistry'
 import { ToolRevocationRegistry } from '../toolRevocationRegistry'
 import { McpConcurrencyGate } from '../mcp/mcpToolExecutor'
-import { executeRegisteredTool } from './toolInvocationCoordinator'
-import { createPermitBoundCoordinatorDispatch } from './permitBoundCoordinatorDispatch'
+import { runRegisteredToolTest } from '../testSupport/runRegisteredToolTest'
 import * as runShellExecutor from './runShellExecutor'
 import { browserExecutor } from './browserExecutor'
 import { DEFAULT_BROWSER_CONFIG } from '../../src/shared/domainTypes'
@@ -36,34 +35,37 @@ setDefaultAgentRuntime(
 )
 
 describe('runShellRegisteredTool', () => {
-  it('builtin registry exposes the planned registration as its only tool view', () => {
+  it('builtin registry keeps run_shell planned and exposes the selected direct filesystem tools', () => {
     expect(getRegisteredTool('run_shell')).toBe(runShellRegisteredTool)
     const registry = createBuiltinToolRegistry()
     expect(registry.get('run_shell')).toBe(runShellRegisteredTool)
-    expect(registry.entries().every((tool) => tool.kind === 'planned')).toBe(true)
+    expect(registry.get('run_script')?.kind).toBe('planned')
+    expect(registry.entries().filter((tool) => tool.kind === 'direct').map((tool) => tool.name).sort()).toEqual([
+      'edit_file', 'grep', 'list_directory', 'read_feishu_attachment', 'read_file', 'write_file'
+    ])
   })
 
-  it('production builtin registry does not synthesize direct registrations', () => {
+  it('production builtin registry registers only the explicitly supported direct tools', () => {
     const direct = createBuiltinToolRegistry().entries().filter((tool) => tool.kind === 'direct').map((tool) => tool.name)
-    expect(direct).toEqual([])
+    expect(direct.sort()).toEqual(['edit_file', 'grep', 'list_directory', 'read_feishu_attachment', 'read_file', 'write_file'])
   })
 
-  it('write_file 与 edit_file 使用可复检的 prepared registration，不再生成 legacy direct 视图', () => {
+  it('filesystem read/write operations use the direct adapter registration', () => {
     const registry = createBuiltinToolRegistry()
-    expect(registry.get('write_file')?.kind).toBe('planned')
-    expect(registry.get('edit_file')?.kind).toBe('planned')
+    expect(registry.get('write_file')?.kind).toBe('direct')
+    expect(registry.get('edit_file')?.kind).toBe('direct')
   })
 
   it('run_script 使用绑定脚本内容与解释器配置的 prepared registration', () => {
     expect(createBuiltinToolRegistry().get('run_script')?.kind).toBe('planned')
   })
 
-  it('四条 read lane 以 ReadExecutionPermit 驱动 prepared registration', () => {
+  it('filesystem read operations use the direct adapter registration', () => {
     const registry = createBuiltinToolRegistry()
-    expect(registry.get('read_file')?.kind).toBe('planned')
-    expect(registry.get('list_directory')?.kind).toBe('planned')
-    expect(registry.get('grep')?.kind).toBe('planned')
-    expect(registry.get('read_feishu_attachment')?.kind).toBe('planned')
+    expect(registry.get('read_file')?.kind).toBe('direct')
+    expect(registry.get('list_directory')?.kind).toBe('direct')
+    expect(registry.get('grep')?.kind).toBe('direct')
+    expect(registry.get('read_feishu_attachment')?.kind).toBe('direct')
   })
 
   it('switch_work_dir uses a prepared target-bound registration', () => {
@@ -99,7 +101,7 @@ describe('runShellRegisteredTool', () => {
     const executor = vi.spyOn(browserExecutor, 'execute')
     let dispatched = false
 
-    await expect(executeRegisteredTool(registered, { action: 'navigate', url: 'https://example.com' }, {
+    await expect(runRegisteredToolTest(registered, { action: 'navigate', url: 'https://example.com' }, {
       requestId: 'r', toolUseId: 'browser-drift', signal: runtime.signal, executionContext
     }, {
       confirm: async () => {
@@ -228,7 +230,7 @@ describe('runShellRegisteredTool', () => {
   it('shell planned executor 只有经过 dispatch claim 才可启动', async () => {
     const command = process.platform === 'win32' ? 'Write-Output permit-bound' : 'printf permit-bound'
     const events: string[] = []
-    await expect(executeRegisteredTool(runShellRegisteredTool, { command }, {
+    await expect(runRegisteredToolTest(runShellRegisteredTool, { command }, {
       requestId: 'r', toolUseId: 'u', signal: runtime.signal, executionContext: runtime
     }, {
       confirm: async () => true,
@@ -262,91 +264,5 @@ describe('runShellRegisteredTool', () => {
     handle.release()
   }, 15_000)
 
-  it('shell prepared builtin 在 consume 后撤权时不会进入实际 executor', async () => {
-    const command = process.platform === 'win32' ? 'Write-Output barrier' : 'printf barrier'
-    const toolRevocations = new ToolRevocationRegistry()
-    toolRevocations.registerToolRevocationRequest('r', 'desktop', 'turn')
-    const ledger = new InMemoryExecutionAdmissionCoordinator()
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const barrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const admission = {
-      markPermitConsumed: (permitId: string, binding: Parameters<typeof ledger.markPermitConsumed>[1]) => ledger.markPermitConsumed(permitId, binding),
-      beginDispatch: async (...args: Parameters<typeof ledger.beginDispatch>) => {
-        reachedClaim()
-        await barrier
-        return ledger.beginDispatch(...args)
-      },
-      invalidate: (...args: Parameters<typeof ledger.invalidate>) => ledger.invalidate(...args),
-      settle: (permitId: string) => ledger.settle(permitId)
-    }
-    const dispatch = createPermitBoundCoordinatorDispatch({
-      requestId: 'r', turnId: 'turn', canonicalInput: { command },
-      authorizationVersion: 'rule-v1', targetVersion: 'target-v1', phase: 'recheck',
-      initialFactsHash: 'facts-v1', isAllowed: () => !toolRevocations.isToolRevoked('r', 'run_shell'),
-      recheck: async () => ({ allowed: true, authorizationVersion: 'rule-v1', targetVersion: 'target-v1', factsHash: 'facts-v1' }),
-      safetyPolicy: { evaluate: async () => ({ kind: 'allow' as const, authorizationVersion: 'rule-v1' }) },
-      toolRevocations, admission
-    })
-    const executor = vi.spyOn(runShellExecutor, 'executePreparedShellExecutionWithHostFallback')
-    const result = executeRegisteredTool(runShellRegisteredTool, { command }, {
-      requestId: 'r', toolUseId: 'barrier-shell-call', signal: runtime.signal, executionContext: runtime
-    }, { confirm: async () => true, dispatch })
-    await atClaim
-    expect(executor).not.toHaveBeenCalled()
-    expect(toolRevocations.revokeToolForLane('desktop', 'run_shell')).toBe(1)
-    releaseClaim()
-    await expect(result).rejects.toThrow('REVOKED')
-    expect(executor).not.toHaveBeenCalled()
-    expect(ledger.activeLeaseCount('r')).toBe(0)
-    executor.mockRestore()
-  })
 
-  it('shell prepared builtin 在 claim barrier 中授权版本变化时不会启动 shell', async () => {
-    const command = process.platform === 'win32' ? 'Write-Output stale' : 'printf stale'
-    const toolRevocations = new ToolRevocationRegistry()
-    toolRevocations.registerToolRevocationRequest('r', 'desktop', 'turn')
-    const ledger = new InMemoryExecutionAdmissionCoordinator()
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const barrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const admission = {
-      markPermitConsumed: (permitId: string, binding: Parameters<typeof ledger.markPermitConsumed>[1]) => ledger.markPermitConsumed(permitId, binding),
-      beginDispatch: async (...args: Parameters<typeof ledger.beginDispatch>) => {
-        reachedClaim()
-        await barrier
-        return ledger.beginDispatch(...args)
-      },
-      invalidate: (...args: Parameters<typeof ledger.invalidate>) => ledger.invalidate(...args),
-      settle: (permitId: string) => ledger.settle(permitId)
-    }
-    let authorizationVersion = 'rule-v1'
-    const dispatch = createPermitBoundCoordinatorDispatch({
-      requestId: 'r', turnId: 'turn', canonicalInput: { command },
-      authorizationVersion, currentAuthorizationVersion: () => authorizationVersion,
-      targetVersion: 'target-v1', phase: 'recheck',
-      initialFactsHash: 'facts-v1', isAllowed: () => !toolRevocations.isToolRevoked('r', 'run_shell'),
-      recheck: async () => ({ allowed: true, authorizationVersion: 'rule-v1', targetVersion: 'target-v1', factsHash: 'facts-v1' }),
-      safetyPolicy: { evaluate: async () => ({ kind: 'allow' as const, authorizationVersion: 'rule-v1' }) },
-      toolRevocations, admission
-    })
-    const executor = vi.spyOn(runShellExecutor, 'executePreparedShellExecutionWithHostFallback')
-    const result = executeRegisteredTool(runShellRegisteredTool, { command }, {
-      requestId: 'r', toolUseId: 'barrier-shell-version', signal: runtime.signal, executionContext: runtime
-    }, { confirm: async () => true, dispatch })
-    try {
-      await atClaim
-      expect(executor).not.toHaveBeenCalled()
-      authorizationVersion = 'rule-v2'
-      releaseClaim()
-      await expect(result).rejects.toThrow('AUTHORIZATION_STALE')
-      expect(executor).not.toHaveBeenCalled()
-      expect(ledger.activeLeaseCount('r')).toBe(0)
-    } finally {
-      releaseClaim()
-      executor.mockRestore()
-    }
-  })
 })

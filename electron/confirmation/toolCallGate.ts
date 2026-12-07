@@ -1446,8 +1446,8 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
       ...(writePathFact.identity ? { identity: writePathFact.identity } : {}),
       ...(writePathFact.vocabularyPath ? { vocabularyPath: writePathFact.vocabularyPath } : {}),
       ...(writePathFact.scopeBase ? { scopeBase: writePathFact.scopeBase } : {}),
-      ...(result.automationOutputBinding ? { automationOutputBinding: result.automationOutputBinding } : {}),
-      ...(result.automationOutputScope ? { automationOutputScope: result.automationOutputScope } : {})
+      ...(automationOutputBinding ? { automationOutputBinding } : {}),
+      ...(automationOutputScope ? { automationOutputScope } : {})
     }
   }
 

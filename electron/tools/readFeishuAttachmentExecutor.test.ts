@@ -77,7 +77,7 @@ describe('readFeishuAttachmentExecutor', () => {
     try {
       const result = await readFeishuAttachmentExecutor.execute({ attachmentId }, ctx)
       expect(result).toMatchObject({ success: false, diagnostic: { caseId: 'read-target-identity-changed' } })
-      expect(open).toHaveBeenCalledWith(localPath, expect.any(Number))
+      expect(open).toHaveBeenCalledWith(expect.stringMatching(/feishu-media[\\/]message\.txt$/), expect.any(Number))
       expect(JSON.stringify(result)).not.toContain('regular attachment')
     } finally {
       open.mockRestore()

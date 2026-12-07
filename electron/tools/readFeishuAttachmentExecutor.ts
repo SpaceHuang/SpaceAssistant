@@ -1,4 +1,5 @@
 import fs from 'fs/promises'
+import { constants as fsConstants } from 'fs'
 import path from 'path'
 import type { ToolExecutor, ToolExecutorResult } from './types'
 import { probeFeishuMediaTarget } from '../confirmation/extractors/feishuMediaFacts'
@@ -43,9 +44,10 @@ export const readFeishuAttachmentExecutor: ToolExecutor = {
 
     let handle: Awaited<ReturnType<typeof fs.open>> | undefined
     try {
-      handle = await fs.open(fact.normalizedPath, 'r')
+      handle = await fs.open(fact.normalizedPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0))
       const stat = await handle.stat()
-      if (!stat.isFile() || stat.size > MAX_FEISHU_ATTACHMENT_BYTES) {
+      if (!stat.isFile() || stat.dev !== fact.identity.dev || stat.ino !== fact.identity.ino || stat.mode !== fact.identity.mode ||
+        stat.size !== fact.identity.size || stat.mtimeMs !== fact.identity.mtimeMs || stat.size > MAX_FEISHU_ATTACHMENT_BYTES) {
         return { ...mediaBoundaryFailure(stat.size > MAX_FEISHU_ATTACHMENT_BYTES ? 'read-target-too-large' : 'read-target-identity-changed', 'mechanism'), duration: Date.now() - started }
       }
       const content = await handle.readFile()
