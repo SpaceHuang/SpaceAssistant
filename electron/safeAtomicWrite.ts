@@ -241,7 +241,14 @@ export async function safeAtomicWrite(opts: SafeAtomicWriteOptions): Promise<Fil
     throw err
   }
 
-  const committedIdentity = await captureFileIdentity(targetPath)
+  let committedIdentity: FileIdentity
+  try {
+    committedIdentity = await captureFileIdentity(targetPath)
+  } catch (error) {
+    // The write has committed. Failure to re-open the path can indicate that its parent
+    // changed after commit, so report an uncertain outcome instead of a pre-commit error.
+    throw new SafeAtomicWriteUncertainError(error)
+  }
   if (opts.verifyCommittedContent) {
     try {
       const readFh = await fs.open(targetPath, openFlagsReadNoFollow())

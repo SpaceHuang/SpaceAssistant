@@ -5000,7 +5000,7 @@ describe('SqliteAgentHistory', () => {
       registry, routeId: 'retry-route', invocationId: 'retry-invocation', turnId: 'retry-turn', history,
       request: { messages: [{ role: 'user', content: 'recover' }], maxTokens: 9 }, maxModelTurns: 1,
       safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
-      prepareTool: async () => { throw new Error('unused') }, toolExecution: createPermitBoundToolExecutionPort(permits, new InMemoryExecutionAdmissionCoordinator(), async () => ({ output: 'unused' })),
+      prepareTool: async () => { throw new Error('unused') }, toolExecution: createPermitBoundToolExecutionPort({ permits, resolveExpected: async () => { throw new Error('unused') }, execute: async () => ({ output: 'unused' }) }),
       recoverProviderAttempt: async ({ messages, error, attempt }) => error && attempt === 1
         ? { reasonCode: 'CONTEXT_OVERFLOW', messages, retryEvent: { attempt: 1, code: 'provider_context_overflow' } }
         : undefined,
