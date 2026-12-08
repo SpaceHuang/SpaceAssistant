@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
+import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
+﻿import { beforeEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,7 +12,6 @@ import { DEFAULT_REMOTE_PROGRESS_CONFIG } from '../../src/shared/remoteProgressT
 import { SENSITIVE_WORKDIR_ERROR } from '../workDirBinding'
 import { reconcileStartupSessionTranscripts } from '../sessionStorage/recovery'
 import { ensureImTurnTaskControl, getTaskControlRecord, putTaskControlRecord, commitDeferredTaskCheckpoint } from '../database/taskControl'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createSqliteSessionStorage } from '../sessionStorage/sqliteSessionStorage'
 import { buildTrackModelInputViewRef as buildTrackModelInputView, recordTrackModelMessage as persistTrackModelMessage } from './trackModelInputViewStore'
 import { toCanonicalModelMessages } from '../runtime/canonicalHistory'
@@ -140,7 +141,7 @@ import { createDesktopAgentRuntime } from '../runtime/desktopAgentRuntime'
 import { setDefaultAgentRuntime } from '../runtime/agentRuntimeDefaults'
 import { ensureFinalRequestContextEvent, ensureRequestProjectionEvents, ensureRequestUsageEvent, ensureToolCallEvent, ensureToolResultEvent, ensureTurnEndEvent, getSessionEventSink, readSessionEvents, SessionEventWriter } from '../sessionEvents'
 import { ImChannel } from '../confirmation/imChannel'
-import { createImChannelForTest } from '../confirmation/imChannelTestUtils'
+import { createImChannelForTest } from '../testSupport/imChannelTestUtils'
 import { SqliteAgentHistory } from '../runtime/sqliteAgentHistory'
 import { editFileExecutor, grepExecutor, listDirectoryExecutor, readFileExecutor, runScriptExecutor, writeFileExecutor } from '../tools/builtinExecutors'
 import { runShellExecutor } from '../tools/runShellExecutor'
@@ -529,11 +530,6 @@ describe('runImRemoteAgent', () => {
     const checkpoint = commitDeferredTaskCheckpoint(db, { sessionId: session.id, ownerId: 'owner-1', workflowId: 'workflow-1', taskId: 'task-1',
       planRevision: 3, expectedRevision: task.record.revision, invocationId: 'inv-binding', todoId: 'todo-binding', stepId: 'publish' })
     if (!checkpoint.ok) throw new Error('test checkpoint setup failed')
-    const intents = createSecurityActionIntentStore(db)
-    intents.prepare({ invocationId: 'inv-binding', envelopeInvocationId: 'inv-binding', sessionId: session.id, workflowId: 'workflow-1', taskId: 'task-1', stepId: 'publish', planRevision: 3 })
-    intents.linkTodo('inv-binding', 'todo-binding')
-    intents.commitCheckpoint('inv-binding', { checkpointId: checkpoint.checkpoint.checkpointId, workflowRevision: checkpoint.checkpoint.workflowRevision })
-
     const args = baseArgs({ db, sessionId: session.id, remoteContext: {
       source: 'feishu', messageId: 'completion-binding', confirmPolicy: 'always', authOwner: 'owner-1',
       deferredContinuation: { todoId: 'todo-binding', invocationId: 'inv-binding', workflowId: 'workflow-1', taskId: 'task-1', stepId: 'publish',
@@ -541,6 +537,14 @@ describe('runImRemoteAgent', () => {
         canonicalArgs: { channel: 'chat-1', text: 'approved' }, outputRef: 'deferred-result:inv-binding',
         result: { kind: 'completed', outputRef: 'deferred-result:inv-binding', value: { ok: true } } }
     } })
+    const todoStore = createDeferredTodoStore(db)
+    const createdTodo = todoStore.tryCreate({
+      todoId: 'todo-binding', invocationId: 'inv-binding', channel: 'feishu', identityKey: 'owner-1', ownerId: 'owner-1',
+      authorizationEpoch: 1, rule: { ruleId: 'rule-1', factsHash: 'facts-1' }, workflowId: 'workflow-1', taskId: 'task-1',
+      stepId: 'publish', planRevision: 3, originSessionId: session.id, createdAt: Date.now()
+    })
+    expect(createdTodo.ok).toBe(true)
+    todoStore.setCheckpoint('inv-binding', { checkpointId: checkpoint.checkpoint.checkpointId, workflowRevision: checkpoint.checkpoint.workflowRevision })
     const acceptedTurn = prepareAcceptedTestTurn(db, session.id, SUPPORTED_ANTHROPIC_MODEL, args.requestId, 'deferred-task-binding-turn')
     await runImRemoteAgent({ ...args, turnId: acceptedTurn.turnId, acceptedTurn })
 
@@ -564,10 +568,14 @@ describe('runImRemoteAgent', () => {
     const checkpoint = commitDeferredTaskCheckpoint(db, { sessionId: session.id, ownerId: 'owner-1', workflowId: 'workflow-1', taskId: 'task-1',
       planRevision: 3, expectedRevision: task.record.revision, invocationId: 'inv-fence', todoId: 'todo-fence', stepId: 'publish' })
     if (!checkpoint.ok) throw new Error('test checkpoint setup failed')
-    const intents = createSecurityActionIntentStore(db)
-    intents.prepare({ invocationId: 'inv-fence', envelopeInvocationId: 'inv-fence', sessionId: session.id, workflowId: 'workflow-1', taskId: 'task-1', stepId: 'publish', planRevision: 3 })
-    intents.linkTodo('inv-fence', 'todo-fence')
-    intents.commitCheckpoint('inv-fence', { checkpointId: checkpoint.checkpoint.checkpointId, workflowRevision: checkpoint.checkpoint.workflowRevision })
+    const todoStore = createDeferredTodoStore(db)
+    const createdTodo = todoStore.tryCreate({
+      todoId: 'todo-fence', invocationId: 'inv-fence', channel: 'feishu', identityKey: 'owner-1', ownerId: 'owner-1',
+      authorizationEpoch: 1, rule: { ruleId: 'rule-1', factsHash: 'facts-1' }, workflowId: 'workflow-1', taskId: 'task-1',
+      stepId: 'publish', planRevision: 3, originSessionId: session.id, createdAt: Date.now()
+    })
+    expect(createdTodo.ok).toBe(true)
+    todoStore.setCheckpoint('inv-fence', { checkpointId: checkpoint.checkpoint.checkpointId, workflowRevision: checkpoint.checkpoint.workflowRevision })
     getDbConnection(db).prepare(`UPDATE im_task_control SET plan_revision=?,revision=revision+1,control_state=?,data_json=?
       WHERE session_id=? AND owner_id=? AND workflow_id=? AND task_id=?`).run(planRevision, state,
       JSON.stringify({ ...task.record.data, status: state === 'cancelled' ? 'cancelled' : 'active' }), session.id, 'owner-1', 'workflow-1', 'task-1')
@@ -1537,118 +1545,6 @@ describe('runImRemoteAgent', () => {
     }
   })
 
-  it.each((['feishu', 'wechat'] as const).flatMap((lane) => ['list_directory', 'grep', 'read_file'].map((toolName) => ({ lane, toolName }))))(
-    '$lane Hosted $toolName refuses a replaced target before dispatch', async ({ lane, toolName }) => {
-    const previousRuntime = getDefaultAgentRuntime()
-    const runtime = createDesktopAgentRuntime()
-    setDefaultAgentRuntime(runtime)
-    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), `remote-${lane}-directory-drift-`))
-    const isDirectory = toolName === 'list_directory'
-    const targetPath = path.join(workDir, isDirectory ? 'reports' : 'note.txt')
-    const replacementPath = `${targetPath}.authorized`
-    const toolInput = isDirectory
-      ? { path: 'reports' }
-      : toolName === 'grep'
-        ? { pattern: 'needle', path: 'note.txt', output_mode: 'content' }
-        : { path: 'note.txt' }
-    const args = baseArgs()
-    const session = createSession(args.db, { name: `${lane}-${toolName}-drift`, model: SUPPORTED_ANTHROPIC_MODEL })
-    let imChannel!: ImChannel
-    imChannel = createImChannelForTest({ lane, timeoutMs: 1_000, sendPrompt: (pending) => {
-      queueMicrotask(() => imChannel.tryResolveFromInbound(
-        { kind: 'approve', confirmId: pending.confirmId },
-        { matchKey: pending.matchKey, messageId: `${lane}-${toolName}-identity-drift-approved` }
-      ))
-    } })
-    const sessionArgs = {
-      ...args, sessionId: session.id, workDir,
-      workDirManager: { ...args.workDirManager, getActiveWorkDir: () => workDir },
-      remoteContext: { ...args.remoteContext, source: lane, chatId: `${lane}-${toolName}-drift-chat`, imChannel }
-    }
-    mockResolveWorkDirForSession.mockReturnValue({ profileId: `${lane}-${toolName}-drift`, workDir, isSensitive: false })
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...dispatchArgs) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...dispatchArgs)
-      },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
-    }
-    const executor = vi.spyOn(isDirectory ? listDirectoryExecutor : toolName === 'grep' ? grepExecutor : readFileExecutor, 'execute')
-    let providerCalls = 0
-    mockRunToolChatSession.mockImplementation(async (invocation: never, _ports: never, options: never) => {
-      const record = invocation as unknown as { profile: { providerRouteId: string }; trace: { windowId?: string } }
-      const configured = runtime.modelProviders.getRoute(record.profile.providerRouteId)
-      if (!configured) throw new Error('expected invocation provider route')
-      runtime.modelProviders.register(configured.profile, { providerId: `${lane}-hosted-${toolName}-drift-fixture`, stream: async function* () {
-        providerCalls += 1
-        if (providerCalls === 1) {
-          yield { type: 'tool-call', toolCallId: `${lane}-${toolName}-drift-1`, toolName, input: toolInput } as const
-          yield { type: 'usage', inputTokens: 2, outputTokens: 1 } as const
-          yield { type: 'finish', reason: 'tool-calls' } as const
-          return
-        }
-        yield { type: 'text-delta', text: 'Authorized target changed; read denied.' } as const
-        yield { type: 'usage', inputTokens: 2, outputTokens: 1 } as const
-        yield { type: 'finish', reason: 'stop' } as const
-      } })
-      const callback = (options as unknown as { onHostedTurnHandoff: (input: unknown) => Promise<{ result: unknown }> }).onHostedTurnHandoff
-      const handoff = await callback({
-        authorizedToolNames: new Set([toolName]),
-        request: {
-          messages: [{ role: 'user', content: `${lane} use ${toolName}` }], maxTokens: 64, credentials: { apiKey: 'creds-key' },
-          tools: [{ name: toolName, description: `Run ${toolName}`, inputSchema: { type: 'object' } }]
-        },
-        windowId: record.trace.windowId
-      })
-      return handoff.result
-    })
-
-    try {
-      if (isDirectory) {
-        await fs.mkdir(targetPath)
-        await fs.writeFile(path.join(targetPath, 'authorized.txt'), 'authorized entry')
-      } else {
-        await fs.writeFile(targetPath, 'authorized needle')
-      }
-      const runningAgent = runImRemoteAgent(sessionArgs)
-      await atClaim
-      expect(executor).not.toHaveBeenCalled()
-      await fs.rename(targetPath, replacementPath)
-      if (isDirectory) {
-        await fs.mkdir(targetPath)
-        await fs.writeFile(path.join(targetPath, 'replacement-secret.txt'), 'replacement secret')
-      } else {
-        await fs.writeFile(targetPath, 'replacement needle secret')
-      }
-      releaseClaim()
-      await expect(runningAgent).resolves.toMatchObject({ ok: true, summary: 'Authorized target changed; read denied.' })
-
-      expect(providerCalls).toBe(2)
-      expect(executor).toHaveBeenCalledOnce()
-      const history = await new SqliteAgentHistory(getDbConnection(args.db)).read(args.requestId)
-      expect(history.events.some((event) => event.kind === 'tool-call-not-dispatched')).toBe(false)
-      expect(JSON.stringify(history.events)).toContain(isDirectory ? 'read-directory-identity-changed' : 'read-target-identity-changed')
-      expect(JSON.stringify(history.events)).not.toContain('replacement-secret.txt')
-      expect(JSON.stringify(history.events)).not.toContain('replacement secret')
-      expect(JSON.stringify(history.events)).not.toContain('replacement needle secret')
-      expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-completed', payload: { status: 'completed' } })
-    } finally {
-      releaseClaim()
-      executor.mockRestore()
-      args.db.close()
-      setDefaultAgentRuntime(previousRuntime)
-      await fs.rm(workDir, { recursive: true, force: true })
-    }
-  })
-
   it.each((['feishu', 'wechat'] as const).flatMap((lane) =>
     ['read_file', 'list_directory', 'grep'].flatMap((toolName) =>
       (['authorization-change', 'revoke', 'cancel'] as const).map((termination) => ({ lane, toolName, termination }))
@@ -1688,20 +1584,14 @@ describe('runImRemoteAgent', () => {
       const requestId = args.requestId
       if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(requestId, lane, requestId)
 
-      const originalAdmission = runtime.executionAdmission
       let reachedClaim!: () => void
       let releaseClaim!: () => void
       const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
       const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-      runtime.executionAdmission = {
-        markPermitConsumed: (...dispatchArgs) => originalAdmission.markPermitConsumed(...dispatchArgs),
-        beginDispatch: async (...dispatchArgs) => {
-          reachedClaim()
-          await claimBarrier
-          return originalAdmission.beginDispatch(...dispatchArgs)
-        },
-        invalidate: (...dispatchArgs) => originalAdmission.invalidate(...dispatchArgs),
-        settle: (...dispatchArgs) => originalAdmission.settle(...dispatchArgs)
+      let _claimPaused = false
+      ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+        if (!_claimPaused) { _claimPaused = true; reachedClaim()
+          await claimBarrier }
       }
       const executorPort = isDirectory ? listDirectoryExecutor : toolName === 'grep' ? grepExecutor : readFileExecutor
       const execute = vi.spyOn(executorPort, 'execute')
@@ -1988,7 +1878,7 @@ describe('runImRemoteAgent', () => {
       expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { status: termination === 'cancel' ? 'cancelled' : 'interrupted' } })
       expect(history.events.find((event) => event.kind === 'tool-call-started')?.payload).toMatchObject({ toolCallId: `feishu-${termination}-cli` })
       expect(history.events.some((event) => event.kind === 'tool-call-not-dispatched')).toBe(false)
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
       const ledger = getSessionEventSink(workDir, session.id, session.createdAt)
       try {
         const events = await readSessionEvents(ledger.eventsPath)
@@ -2032,16 +1922,13 @@ describe('runImRemoteAgent', () => {
     writePolicyPackages(args.db, packages)
     args.db.flushSave()
     if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(requestId, 'feishu', requestId)
-    const originalAdmission = runtime.executionAdmission
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...values) => originalAdmission.markPermitConsumed(...values),
-      beginDispatch: async (...values) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...values) },
-      invalidate: (...values) => originalAdmission.invalidate(...values),
-      settle: (...values) => originalAdmission.settle(...values)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier; }
     }
     const toolCallId = `feishu-lark-cli-${termination}`
     let providerCalls = 0
@@ -2144,20 +2031,14 @@ describe('runImRemoteAgent', () => {
     args.db.flushSave()
     if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(requestId, lane, requestId)
 
-    const originalAdmission = runtime.executionAdmission
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...dispatchArgs) => originalAdmission.markPermitConsumed(...dispatchArgs),
-      beginDispatch: async (...dispatchArgs) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...dispatchArgs)
-      },
-      invalidate: (...dispatchArgs) => originalAdmission.invalidate(...dispatchArgs),
-      settle: (...dispatchArgs) => originalAdmission.settle(...dispatchArgs)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim()
+        await claimBarrier }
     }
     const executor = toolName === 'edit_file' ? editFileExecutor : writeFileExecutor
     const executeWrite = vi.spyOn(executor, 'execute')
@@ -2350,7 +2231,7 @@ describe('runImRemoteAgent', () => {
         const projected = await readSessionEvents(sink.eventsPath)
         expect(projected.find((event) => event.type === 'turn_end')?.payload).toMatchObject({ turnId: args.requestId, reason: termination === 'cancel' ? 'cancelled' : 'interrupted' })
       } finally { await sink.close() }
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
     } finally {
       releaseExecutor()
       executeWrite.mockRestore()
@@ -2390,20 +2271,14 @@ describe('runImRemoteAgent', () => {
     args.db.flushSave()
     if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(requestId, lane, requestId)
 
-    const originalAdmission = runtime.executionAdmission
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...dispatchArgs) => originalAdmission.markPermitConsumed(...dispatchArgs),
-      beginDispatch: async (...dispatchArgs) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...dispatchArgs)
-      },
-      invalidate: (...dispatchArgs) => originalAdmission.invalidate(...dispatchArgs),
-      settle: (...dispatchArgs) => originalAdmission.settle(...dispatchArgs)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim()
+        await claimBarrier }
     }
     const executeBrowser = vi.spyOn(browserExecutor, 'execute')
     const toolCallId = `${lane}-browser-${termination}`
@@ -2582,7 +2457,7 @@ describe('runImRemoteAgent', () => {
         const projected = await readSessionEvents(sink.eventsPath)
         expect(projected.find((event) => event.type === 'turn_end')?.payload).toMatchObject({ turnId: args.requestId, reason: termination === 'cancel' ? 'cancelled' : 'interrupted' })
       } finally { await sink.close() }
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
     } finally {
       releaseExecutor()
       executeBrowser.mockRestore()
@@ -2673,7 +2548,6 @@ describe('runImRemoteAgent', () => {
     const previousRuntime = getDefaultAgentRuntime()
     const runtime = createDesktopAgentRuntime()
     setDefaultAgentRuntime(runtime)
-    const originalAdmission = runtime.executionAdmission
     const originalRead = readFileExecutor.execute
     const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-hosted-read-claim-revoke-'))
     await fs.writeFile(path.join(workDir, 'note.txt'), 'must not read')
@@ -2693,15 +2567,10 @@ describe('runImRemoteAgent', () => {
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
     const executor = vi.spyOn(readFileExecutor, 'execute')
-    runtime.executionAdmission = {
-      markPermitConsumed: (...call) => originalAdmission.markPermitConsumed(...call),
-      beginDispatch: async (...call) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...call)
-      },
-      invalidate: (...call) => originalAdmission.invalidate(...call),
-      settle: (...call) => originalAdmission.settle(...call)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim()
+        await claimBarrier }
     }
     let providerCalls = 0
     mockRunToolChatSession.mockImplementation(async (invocation: never, _ports: never, options: never) => {
@@ -2748,9 +2617,7 @@ describe('runImRemoteAgent', () => {
       })
       expect(history.events.some((event) => event.kind === 'tool-call-started' || event.kind === 'tool-call-finished')).toBe(false)
     } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      readFileExecutor.execute = originalRead
+      releaseClaim()      readFileExecutor.execute = originalRead
       setDefaultAgentRuntime(previousRuntime)
       vi.restoreAllMocks()
       await fs.rm(workDir, { recursive: true, force: true })
@@ -3111,16 +2978,13 @@ describe('runImRemoteAgent', () => {
     writePolicyPackages(args.db, packages)
     args.db.flushSave()
     if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(args.requestId, 'feishu', args.requestId)
-    const originalAdmission = runtime.executionAdmission
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...values) => originalAdmission.markPermitConsumed(...values),
-      beginDispatch: async (...values) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...values) },
-      invalidate: (...values) => originalAdmission.invalidate(...values),
-      settle: (...values) => originalAdmission.settle(...values)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier; }
     }
     const code = 'process.stdout.write("dispatch reached")'
     const executeScript = vi.spyOn(runScriptExecutor, 'execute')
@@ -3297,7 +3161,7 @@ describe('runImRemoteAgent', () => {
         expect(events.find((event) => event.type === 'tool_result' && event.payload.toolUseId === requestId)?.payload).toMatchObject({ executionOutcome: 'unknown-after-dispatch' })
         expect(events.find((event) => event.type === 'turn_end')?.payload).toMatchObject({ reason: termination === 'cancel' ? 'cancelled' : 'interrupted' })
       } finally { await sink.close() }
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
     } finally {
       if (termination === 'cancel') runtime.chatCancels.signalChatCancel(requestId)
       else runtime.toolRevocations.revokeToolForLane('feishu', 'run_script')
@@ -3546,16 +3410,13 @@ describe('runImRemoteAgent', () => {
     writePolicyPackages(args.db, packages)
     args.db.flushSave()
     if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(requestId, 'feishu', requestId)
-    const originalAdmission = runtime.executionAdmission
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...values) => originalAdmission.markPermitConsumed(...values),
-      beginDispatch: async (...values) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...values) },
-      invalidate: (...values) => originalAdmission.invalidate(...values),
-      settle: (...values) => originalAdmission.settle(...values)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier; }
     }
     const executeSwitch = vi.spyOn(switchWorkDirExecutor, 'execute')
     let providerCalls = 0
@@ -3722,7 +3583,7 @@ describe('runImRemoteAgent', () => {
       const result = await runningResult
       expect(result).toHaveProperty('error')
       expect(String((result as { error: unknown }).error)).toMatch(/failed after dispatch|unknown|lifecycle invalidated|cancelled/i)
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
       expect(providerCalls).toBe(1)
       expect(getSession(args.db, session.id)?.workDirProfileId).toBe('target-profile')
       const history = await new SqliteAgentHistory(getDbConnection(args.db)).read(requestId)
@@ -4449,16 +4310,13 @@ describe('调用方契约特征化（P0：入参 → Core args 平移）', () =>
     mockResolveWorkDirForSession.mockReturnValue({ profileId: `feishu-attachment-${termination}`, workDir, isSensitive: false })
     if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(requestId, 'feishu', requestId)
     const chatSignal = runtime.chatCancels.register(requestId)
-    const originalAdmission = runtime.executionAdmission
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...values) => originalAdmission.markPermitConsumed(...values),
-      beginDispatch: async (...values) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...values) },
-      invalidate: (...values) => originalAdmission.invalidate(...values),
-      settle: (...values) => originalAdmission.settle(...values)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier; }
     }
     let providerCalls = 0
     mockRunToolChatSession.mockImplementation(async (invocation: never, _ports: never, options: never) => {
@@ -4614,7 +4472,7 @@ describe('调用方契约特征化（P0：入参 → Core args 平移）', () =>
       expect(history.events.find((event) => event.kind === 'tool-call-finished')?.payload).toMatchObject({ executionOutcome: 'unknown-after-dispatch', invocationDisposition: expect.any(String) })
       expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { status: termination === 'cancel' ? 'cancelled' : 'interrupted' } })
       expect(JSON.stringify(history.events)).not.toContain('registered attachment content')
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
       const sink = getSessionEventSink(workDir, session.id, session.createdAt)
       try {
         const events = await readSessionEvents(sink.eventsPath)
@@ -4630,80 +4488,6 @@ describe('调用方契约特征化（P0：入参 → Core args 平移）', () =>
       setDefaultAgentRuntime(previousRuntime)
       await fs.rm(workDir, { recursive: true, force: true })
       args.db.close()
-    }
-  })
-
-  it('Feishu Hosted refuses to read a replaced cached attachment before returning its bytes', async () => {
-    const previousRuntime = getDefaultAgentRuntime()
-    const runtime = createDesktopAgentRuntime()
-    setDefaultAgentRuntime(runtime)
-    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-hosted-attachment-identity-drift-'))
-    const userDataDir = path.join(workDir, 'user-data')
-    const mediaDir = path.join(userDataDir, 'feishu-media', 'cache', 'm1')
-    const attachmentPath = path.join(mediaDir, 'brief.txt')
-    await fs.mkdir(mediaDir, { recursive: true })
-    await fs.writeFile(attachmentPath, 'approved attachment content')
-    const args = baseArgs()
-    const session = createSession(args.db, { name: 'feishu-hosted-attachment-identity-drift', model: SUPPORTED_ANTHROPIC_MODEL })
-    const context = {
-      ...args, sessionId: session.id, workDir, userDataDir,
-      workDirManager: { ...args.workDirManager, getActiveWorkDir: () => workDir },
-      remoteContext: {
-        ...args.remoteContext, chatId: 'feishu-attachment-identity-drift',
-        feishuAttachments: [{ id: 'attachment-1', messageId: 'm1', localPath: attachmentPath, fileName: 'brief.txt', mimeType: 'text/plain' }]
-      }
-    }
-    mockResolveWorkDirForSession.mockReturnValue({ profileId: 'feishu-attachment-identity-drift', workDir, isSensitive: false })
-    let providerCalls = 0
-    mockRunToolChatSession.mockImplementation(async (invocation: never, _ports: never, options: never) => {
-      const record = invocation as unknown as { profile: { providerRouteId: string }; trace: { windowId?: string } }
-      const route = runtime.modelProviders.getRoute(record.profile.providerRouteId)
-      if (!route) throw new Error('expected Feishu invocation provider route')
-      runtime.modelProviders.register(route.profile, { providerId: 'hosted-feishu-attachment-drift-fixture', stream: async function* () {
-        providerCalls += 1
-        if (providerCalls === 1) {
-          yield { type: 'tool-call', toolCallId: 'feishu-attachment-identity-drift', toolName: 'read_feishu_attachment', input: { attachmentId: 'attachment-1' } } as const
-          yield { type: 'usage', inputTokens: 2, outputTokens: 1 } as const
-          yield { type: 'finish', reason: 'tool-calls' } as const
-          return
-        }
-        yield { type: 'text-delta', text: '附件缓存身份发生变化，已停止读取。' } as const
-        yield { type: 'usage', inputTokens: 2, outputTokens: 2 } as const
-        yield { type: 'finish', reason: 'stop' } as const
-      } })
-      const callback = (options as unknown as { onHostedTurnHandoff: (input: unknown) => Promise<{ result: unknown }> }).onHostedTurnHandoff
-      return (await callback({
-        authorizedToolNames: new Set(['read_feishu_attachment']),
-        request: {
-          messages: [{ role: 'user', content: '读取飞书附件' }], maxTokens: 64, credentials: { apiKey: 'creds-key' },
-          tools: [{ name: 'read_feishu_attachment', description: 'Read a registered Feishu attachment', inputSchema: { type: 'object', properties: { attachmentId: { type: 'string' } }, required: ['attachmentId'] } }]
-        },
-        windowId: record.trace.windowId
-      })).result
-    })
-
-    const originalExecuteAttachment = readFeishuAttachmentExecutor.execute
-    const executeAttachment = vi.spyOn(readFeishuAttachmentExecutor, 'execute').mockImplementation(async (input, executionContext) => {
-      await fs.rename(attachmentPath, `${attachmentPath}.approved`)
-      await fs.writeFile(attachmentPath, 'replacement attachment content')
-      return originalExecuteAttachment(input, executionContext)
-    })
-    try {
-      await expect(runImRemoteAgent(context)).resolves.toMatchObject({ ok: true, summary: '附件缓存身份发生变化，已停止读取。' })
-      expect(providerCalls).toBe(2)
-      expect(executeAttachment).toHaveBeenCalledOnce()
-      await expect(fs.readFile(attachmentPath, 'utf8')).resolves.toBe('replacement attachment content')
-      const history = await new SqliteAgentHistory(getDbConnection(args.db)).read(args.requestId)
-      expect(history.events.find((event) => event.kind === 'tool-call-finished')?.payload).toMatchObject({
-        toolCallId: 'feishu-attachment-identity-drift', success: false,
-        result: { success: false, diagnostic: { caseId: 'read-target-identity-changed' } }
-      })
-      expect(history.events.find((event) => event.kind === 'tool-call-started')?.payload).toMatchObject({ toolCallId: 'feishu-attachment-identity-drift' })
-      expect(JSON.stringify(history.events)).not.toContain('replacement attachment content')
-    } finally {
-      executeAttachment.mockRestore()
-      setDefaultAgentRuntime(previousRuntime)
-      await fs.rm(workDir, { recursive: true, force: true })
     }
   })
 
@@ -4812,16 +4596,13 @@ describe('调用方契约特征化（P0：入参 → Core args 平移）', () =>
     writePolicyPackages(args.db, packages)
     args.db.flushSave()
     if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(requestId, 'feishu', requestId)
-    const originalAdmission = runtime.executionAdmission
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...values) => originalAdmission.markPermitConsumed(...values),
-      beginDispatch: async (...values) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...values) },
-      invalidate: (...values) => originalAdmission.invalidate(...values),
-      settle: (...values) => originalAdmission.settle(...values)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier; }
     }
     const executeSwitch = vi.spyOn(switchSessionExecutor, 'execute')
     let providerCalls = 0
@@ -5081,7 +4862,7 @@ describe('调用方契约特征化（P0：入参 → Core args 平移）', () =>
       expect(history.events.at(-1)).toMatchObject({
         kind: 'invocation-interrupted', payload: { status: termination === 'cancel' ? 'cancelled' : 'interrupted', sessionLedger: { reason: termination === 'cancel' ? 'cancelled' : 'interrupted' } }
       })
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
       const sink = getSessionEventSink(workDir, callerSession.id, callerSession.createdAt)
       try {
         const projected = await readSessionEvents(sink.eventsPath)

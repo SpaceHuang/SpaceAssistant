@@ -6,7 +6,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { probeReadPathFact, type MountAnchor } from './readPathFacts'
+import { probeReadPathFact, type MountAnchor } from '../../pathSecurity'
 
 const dirs: string[] = []
 

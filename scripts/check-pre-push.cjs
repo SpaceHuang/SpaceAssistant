@@ -28,7 +28,6 @@ function buildCheckCommands(changedFiles) {
   const uniqueFiles = [...new Set(changedFiles)].sort()
   const commands = [
     { label: 'check:no-nul', args: ['run', 'check:no-nul'] },
-    { label: 'check:treesitter-wasm', args: ['run', 'check:treesitter-wasm'] },
     { label: 'check:agent-sdk', args: ['run', 'check:agent-sdk'] },
     { label: 'typecheck:shared', args: ['run', 'typecheck:shared'] }
   ]

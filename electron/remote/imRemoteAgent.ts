@@ -43,7 +43,6 @@ import type { AcceptedTurn } from '../../src/shared/acceptedTurn'
 import type { SessionStorage } from '../sessionStorage/host/ports'
 import { createImOrchestrationToolRegistry } from './imOrchestrationTools'
 import { ensureImTurnTaskControl, getTaskControlRecord } from '../database/taskControl'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 import { createDeferredTodoTaskControlSafetyPort } from './deferredTodoTaskControlAdapter'
 import type { ImTaskSafetyPort } from './imTaskControlCoordinator'
@@ -375,7 +374,7 @@ export async function runImRemoteAgent(args: {
         const continuation = deferredContinuation
         const record = getTaskControlRecord(args.db, { sessionId: args.sessionId, ownerId: remoteContext.authOwner,
           workflowId: continuation.workflowId, taskId: continuation.taskId })
-        const intent = createSecurityActionIntentStore(args.db).get(continuation.invocationId)
+        const deferredTodo = createDeferredTodoStore(args.db).findByInvocation(continuation.invocationId)
         const steps = Array.isArray(record?.data.steps) ? record.data.steps as Array<{ stepId?: unknown }> : []
         const invocations = Array.isArray(record?.data.outstandingInvocations)
           ? record.data.outstandingInvocations as Array<{ invocationId?: unknown; todoId?: unknown; stepId?: unknown }> : []
@@ -387,10 +386,11 @@ export async function runImRemoteAgent(args: {
           !invocations.some((entry) => entry.invocationId === continuation.invocationId && entry.todoId === continuation.todoId && entry.stepId === continuation.stepId) ||
           !checkpoint || checkpoint.todoId !== continuation.todoId || checkpoint.stepId !== continuation.stepId ||
           checkpoint.checkpointId !== continuation.checkpointId || !Number.isInteger(checkpoint.workflowRevision) ||
-          !intent || intent.sessionId !== args.sessionId || intent.workflowId !== continuation.workflowId || intent.taskId !== continuation.taskId ||
-          intent.stepId !== continuation.stepId || intent.planRevision !== continuation.planRevision || intent.todoId !== continuation.todoId ||
-          intent.checkpointId !== continuation.checkpointId || intent.checkpointWorkflowRevision !== checkpoint.workflowRevision ||
-          !['checkpoint_committed', 'notified'].includes(intent.state)) throw new Error('IM_DEFERRED_CONTINUATION_TASK_FENCED')
+          !deferredTodo || deferredTodo.originSessionId !== args.sessionId || deferredTodo.workflowId !== continuation.workflowId ||
+          deferredTodo.taskId !== continuation.taskId || deferredTodo.stepId !== continuation.stepId ||
+          deferredTodo.planRevision !== continuation.planRevision || deferredTodo.todoId !== continuation.todoId ||
+          deferredTodo.checkpointId !== continuation.checkpointId || deferredTodo.checkpointWorkflowRevision !== checkpoint.workflowRevision ||
+          !['pending', 'dispatching', 'consumed'].includes(deferredTodo.status)) throw new Error('IM_DEFERRED_CONTINUATION_TASK_FENCED')
         remoteContext.taskBinding = { workflowId: record.workflowId, taskId: record.taskId, stepId: continuation.stepId,
           planRevision: record.planRevision, revision: record.revision }
       } else {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
+import { stableSerialize } from '../../src/shared/stableSerialize'
 import { createPermitBoundToolExecutionPort, ToolExecutionRejectedError } from '../../packages/agent-sdk/src/toolExecutionPort'
-import type { ExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
-import type { PermitBinding, SafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import type { ExecutionPermitStore, PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import type { ToolPreparationStage } from '../../packages/agent-sdk/src/turn'
 import type { AgentToolRevocationPort } from '../../packages/agent-sdk/src/invocation'
 import type { RegisteredTool, ToolExecutionContext } from './plannedToolRegistry'
@@ -83,8 +83,7 @@ export function createRegisteredAgentTurnTools(input: {
   requestId: string
   turnId: string
   registry: { get(name: string): RegisteredTool | undefined; entries?(): readonly Readonly<{ name: string }>[] }
-  permits: SafetyPermitStore
-  admission: ExecutionAdmissionCoordinator
+  permits: ExecutionPermitStore
   createExecutionContext(call: TurnToolCall): unknown
   /** Resolve volatile invocation context again after confirmation and before fresh plan validation. */
   refreshExecutionContext?(call: TurnToolCall, stage: Extract<ToolPreparationStage, { kind: 'recheck' }>, current: Record<string, unknown>): Record<string, unknown> | Promise<Record<string, unknown>>
@@ -191,7 +190,7 @@ export function createRegisteredAgentTurnTools(input: {
       if (input.refreshExecutionContext) {
         const currentContext = record.runtimeContext
         if (!isRecord(currentContext)) throw new Error('PREPARED_EXECUTION_CONTEXT_NOT_REFRESHABLE')
-        const safetyOwned = Object.fromEntries(['readExecutionPermit', 'writeExecutionPermit', 'decisionRuleId', 'autoApprovedWrite', 'expectedScriptEnvironmentDigest', 'expectedScriptSettingsDigest', 'expectedScriptNetworkReviewCandidate', 'scriptNetworkReviewCandidate', 'sessionMessageGateDecision', 'sessionMessageAuthorizationGeneration', 'sessionMessageRuntimeGeneration'].flatMap((key) =>
+        const safetyOwned = Object.fromEntries(['approvedPathScope', 'decisionRuleId', 'autoApprovedWrite', 'expectedScriptEnvironmentDigest', 'expectedScriptSettingsDigest', 'expectedScriptNetworkReviewCandidate', 'scriptNetworkReviewCandidate', 'sessionMessageGateDecision', 'sessionMessageAuthorizationGeneration', 'sessionMessageRuntimeGeneration'].flatMap((key) =>
           Object.prototype.hasOwnProperty.call(currentContext, key) ? [[key, currentContext[key]]] : []
         ))
         const refreshed = await input.refreshExecutionContext(call, stage, currentContext)
@@ -279,7 +278,6 @@ export function createRegisteredAgentTurnTools(input: {
 
   const permitBoundExecution = createPermitBoundToolExecutionPort<TurnToolCall, TurnToolResult>({
     permits: input.permits,
-    admission: input.admission,
     allowedPhase: 'recheck',
     ...(subscribeRevocation ? { subscribeRevocation: (call: TurnToolCall, onRevocation: () => void) => subscribeRevocation(call, onRevocation) } : {}),
     isRevoked,
@@ -296,6 +294,8 @@ export function createRegisteredAgentTurnTools(input: {
       const record = prepared.get(keyFor(call))
       if (!record || !sameCall(record.call, call) || !sameBinding(record.binding, binding)) return false
       if (isRevoked(call)) return false
+      const permitsHook = (input.permits as { awaitBeforeDispatchClaim?: (binding: PermitBinding) => Promise<void> }).awaitBeforeDispatchClaim
+      if (permitsHook) await permitsHook(binding)
       return await input.resolveAuthorizationVersion(call, { kind: 'recheck' }) === binding.authorizationVersion
     },
     execute: async (call, leaseSignal) => {
@@ -481,12 +481,6 @@ function sameCall(left: TurnToolCall, right: TurnToolCall): boolean {
 
 function sameBinding(left: PermitBinding, right: PermitBinding): boolean {
   return left.requestId === right.requestId && left.turnId === right.turnId && left.invocationId === right.invocationId && left.toolCallId === right.toolCallId && left.capabilityId === right.capabilityId && left.inputSnapshotHash === right.inputSnapshotHash && left.planDigest === right.planDigest && left.factsDigest === right.factsDigest && left.authorizationVersion === right.authorizationVersion && left.policyChanged === right.policyChanged && left.phase === right.phase
-}
-
-function stableSerialize(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined'
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`
-  return `{${Object.keys(value as Record<string, unknown>).sort().map((key) => `${JSON.stringify(key)}:${stableSerialize((value as Record<string, unknown>)[key])}`).join(',')}}`
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

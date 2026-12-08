@@ -4,11 +4,10 @@ import path from 'node:path'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { ModelProviderRegistry, type CanonicalModelMessage } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
 import { createAgentSdkSafetyPolicy } from '../confirmation/agentSdkSafetyPolicy'
 import { createPermitBoundToolExecutionPort } from '../../packages/agent-sdk/src/toolExecutionPort'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { createTempDatabase } from '../database/testHelpers'
 import { getDbConnection, openDatabase } from '../database'
 import { appendMessage, createSession } from '../database/operations'
@@ -18,13 +17,13 @@ import { createSpillStore } from '../storage/spillStore'
 import { createSqliteSessionStorage } from '../sessionStorage/sqliteSessionStorage'
 import { getProjectedMessages } from '../sessionStorage/infrastructure/sqlite/sessionTranscriptProjection'
 import { restoreLegacySessionContextSnapshot, restoreSessionContext, type SessionContextState } from '../../packages/agent-sdk/src/sessionContext'
-import type { PermitBinding } from '../../packages/agent-sdk/src/safetyPermit'
+import type { PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 
 const route = { routeId: 'session-context-replay', protocol: 'anthropic-messages', dialect: 'test-v1', adapterVersion: '1', modelId: 'test' }
 
 function createToolExecutionPort() {
   return createPermitBoundToolExecutionPort({
-    permits: new InMemorySafetyPermitStore(), admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+    permits: new InMemoryExecutionPermitStore(), allowedPhase: 'recheck',
     resolveExpected: async (call) => ({ requestId: 'request', turnId: call.invocationId, invocationId: call.invocationId,
       toolCallId: call.toolCallId, capabilityId: call.toolName, inputSnapshotHash: 'hash', planDigest: 'plan', factsDigest: 'facts',
       authorizationVersion: 'auth', phase: 'recheck' }),
@@ -52,7 +51,7 @@ describe('SDK session context SQLite replay contract', () => {
     } })
     const capabilities = new CapabilityRegistry()
     capabilities.define('unused', [])
-    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: createAgentSdkSafetyPolicy() })
+    const safetyGate = new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: createAgentSdkSafetyPolicy() })
     const invoke = async (turn: number, currentDb: typeof db, prior?: SessionContextState) => {
       const user: CanonicalModelMessage = { role: 'user', id: `user-${turn}`, content: `q${turn}` }
       const messages = [...(prior?.committed ?? []), user]
@@ -114,14 +113,14 @@ describe('SDK session context SQLite replay contract', () => {
         yield { type: 'finish', reason: 'stop' }
       }
     } })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('multi-tool-invocation', ['lookup'])
     const safetyGate = new SafetyGate({ capabilities, permitStore: permits,
       policy: { evaluate: async (binding) => binding.toolCallId === 'tool-a' && binding.phase === 'initial-compat'
         ? { kind: 'ask' as const, confirmationId: 'approve-tool-a', answerer: 'user' as const, reasonCode: 'USER_APPROVAL' }
         : { kind: 'allow' as const, authorizationVersion: 'auth-v1' } } })
-    const toolExecution = createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+    const toolExecution = createPermitBoundToolExecutionPort({ permits, allowedPhase: 'recheck',
       resolveExpected: async (call) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
       execute: async (call) => ({ output: `result-${call.toolCallId}` }) })
     const history = new SqliteAgentHistory(getDbConnection(db), 1, Date.now, session.id)
@@ -184,7 +183,7 @@ describe('SDK session context SQLite replay contract', () => {
       await runAgentTurn({ registry, routeId: route.routeId, invocationId: 'rejected-invocation', turnId: 'rejected-turn', sessionId: session.id,
         history, request: { messages: [{ role: 'user', id: 'rejected-user', content: 'try lookup', timestamp: 1 }], maxTokens: 32 },
         sessionTranscriptBaseVersion: 0, sessionTranscriptCommitProtocol: 2, maxModelTurns: 2,
-        safetyGate: new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: createAgentSdkSafetyPolicy() }),
+        safetyGate: new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: createAgentSdkSafetyPolicy() }),
         prepareTool: async (call, stage) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId,
           capabilityId: call.toolName, phase: stage.kind === 'initial' ? 'initial-compat' : 'recheck' }),
         toolExecution: createToolExecutionPort(), beforeToolDispatch: async () => ({ kind: 'reject', reasonCode: 'TEST_REJECT', message: 'lookup blocked' }),
@@ -238,7 +237,7 @@ describe('SDK session context SQLite replay contract', () => {
         history, request: { messages: [{ role: 'user', id: 'output-limit-user', content: 'try lookup' }], maxTokens: 32 },
         sessionTranscriptBaseVersion: 0, sessionTranscriptCommitProtocol: 2, maxModelTurns: 2,
         recoverOutputLimit: async () => ({ continuation: { role: 'user', content: 'retry the complete call' } }),
-        safetyGate: new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: createAgentSdkSafetyPolicy() }),
+        safetyGate: new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: createAgentSdkSafetyPolicy() }),
         prepareTool: async () => { throw new Error('truncated tools are not dispatched') }, toolExecution: createToolExecutionPort(),
         onSessionContextCommitted: (state) => { warm = state } })
       expect(warm?.committed.map((message) => message.role)).toEqual(['user', 'assistant', 'tool', 'user', 'assistant'])
@@ -288,7 +287,7 @@ describe('SDK session context SQLite replay contract', () => {
       await runAgentTurn({ registry, routeId: route.routeId, invocationId: 'spilled-rejection-invocation', turnId: 'spilled-rejection-turn', sessionId: session.id,
         history, request: { messages: [{ role: 'user', id: 'spilled-rejection-user', content: 'try lookup' }], maxTokens: 32 },
         sessionTranscriptBaseVersion: 0, sessionTranscriptCommitProtocol: 2, maxModelTurns: 2,
-        safetyGate: new SafetyGate({ capabilities, permitStore: new InMemorySafetyPermitStore(), policy: createAgentSdkSafetyPolicy() }),
+        safetyGate: new SafetyGate({ capabilities, permitStore: new InMemoryExecutionPermitStore(), policy: createAgentSdkSafetyPolicy() }),
         prepareTool: async (call, stage) => ({ ...toolBinding, invocationId: call.invocationId, toolCallId: call.toolCallId,
           capabilityId: call.toolName, phase: stage.kind === 'initial' ? 'initial-compat' : 'recheck' }),
         toolExecution: createToolExecutionPort(), beforeToolDispatch: async () => ({ kind: 'reject', reasonCode: 'TEST_REJECT', message: 'lookup blocked' }),
@@ -338,7 +337,7 @@ describe('SDK session context SQLite replay contract', () => {
         sessionContextBaselineRequired: prepared.baselineRequired,
         requiredUserMessage: { id: 'new-user', message: current },
         request: { messages: [...prior, current], maxTokens: 32 }, maxModelTurns: 1,
-        safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(),
+        safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(),
           policy: createAgentSdkSafetyPolicy() }), prepareTool: async () => { throw new Error('tools are unused') },
         toolExecution: createToolExecutionPort(), onSessionContextCommitted: (state) => { warm = state } })
       const expected = [...prior, current, { role: 'assistant', content: 'new answer' }]
@@ -385,7 +384,7 @@ describe('SDK session context SQLite replay contract', () => {
         sessionContext: context, sessionContextInputMessages: [current], sessionContextFailureInputMessages: [current],
         sessionContextBaselineRequired: prepared.baselineRequired || legacySeed.length > 0,
         sessionTranscriptFailureMessages: [...prior, current], requiredUserMessage: { id: 'zero-current-user', message: current },
-        safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemorySafetyPermitStore(),
+        safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: new InMemoryExecutionPermitStore(),
           policy: createAgentSdkSafetyPolicy() }), prepareTool: async () => { throw new Error('tools are unused') },
         toolExecution: createToolExecutionPort(), onSessionContextCommitted: (state: SessionContextState) => { warm = state }
       }

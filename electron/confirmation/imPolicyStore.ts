@@ -218,27 +218,26 @@ function commitImPolicySnapshotInternal(db: DatabaseSync, input: CommitImPolicyS
         updated_at=excluded.updated_at`).run(input.policyBehaviorVersion, nextRevision, JSON.stringify(snapshotToWrite), input.updatedAt)
     db.prepare(`INSERT INTO policy_authorization_epochs(domain,epoch) VALUES('im',1)
       ON CONFLICT(domain) DO UPDATE SET epoch=policy_authorization_epochs.epoch+1`).run()
-    db.prepare("UPDATE policy_deferred_todos SET status='invalidated' WHERE domain='im' AND status='active'").run()
     db.prepare("UPDATE policy_authorizations SET status='revoked' WHERE domain='im' AND status='active'").run()
-    // Fence the production durable approval path in the same transaction. The policy_* helper
-    // tables remain a compact audit index; deferred_todos is the dispatcher source of truth.
+    let invalidatedTodos: Array<{ todo_id: string }> = []
     if (tableExists(db, 'deferred_resume_requests') && tableExists(db, 'deferred_todos')) {
-      const pendingTodos = db.prepare("SELECT todo_id FROM deferred_todos WHERE channel IN ('wechat','feishu') AND state='pending'")
-        .all() as Array<{ todo_id: string }>
-      for (const { todo_id } of pendingTodos) {
-        db.prepare(`INSERT INTO policy_deferred_todos(todo_id,domain,status) VALUES(?,'im','active')
-          ON CONFLICT(todo_id) DO UPDATE SET domain='im'`).run(todo_id)
-      }
+      invalidatedTodos = db.prepare("SELECT todo_id FROM deferred_todos WHERE channel IN ('wechat','feishu') AND state='pending' ORDER BY todo_id").all() as Array<{ todo_id: string }>
       db.prepare(`UPDATE deferred_resume_requests SET state='invalidated',updated_at=? WHERE state='pending' AND todo_id IN (
         SELECT t.todo_id FROM deferred_todos t WHERE t.channel IN ('wechat','feishu') AND t.state='pending'
       )`).run(input.updatedAt)
       db.prepare("UPDATE deferred_todos SET state='invalidated',updated_at=? WHERE channel IN ('wechat','feishu') AND state='pending'").run(input.updatedAt)
-      db.prepare(`UPDATE policy_deferred_todos SET status='invalidated' WHERE domain='im' AND todo_id IN (
-        SELECT todo_id FROM deferred_todos WHERE channel IN ('wechat','feishu') AND state='invalidated'
-      )`).run()
+      if (invalidatedTodos.length > 0 && tableExists(db, 'remote_track_children')) {
+        const updateChild = db.prepare("UPDATE remote_track_children SET state='invalidated',updated_at=? WHERE child_kind='async-todo' AND child_id=?")
+        const bumpTrack = tableExists(db, 'remote_tracks')
+          ? db.prepare("UPDATE remote_tracks SET version=version+1,updated_at=? WHERE track_id IN (SELECT track_id FROM remote_track_children WHERE child_kind='async-todo' AND child_id=?)")
+          : null
+        for (const { todo_id } of invalidatedTodos) {
+          updateChild.run(input.updatedAt, todo_id)
+          bumpTrack?.run(input.updatedAt, todo_id)
+        }
+      }
     }
     input.beforeAudit?.()
-    const invalidatedTodos = db.prepare("SELECT todo_id FROM policy_deferred_todos WHERE domain='im' AND status='invalidated' ORDER BY todo_id").all() as Array<{ todo_id: string }>
     db.prepare('INSERT INTO policy_audit_events(event_id,domain,event_json) VALUES(?,?,?)')
       .run(input.eventId, 'im', JSON.stringify({ kind: input.eventKind ?? 'policy-snapshot-updated', eventKind: input.eventKind ?? 'policy-snapshot-updated',
         policyDomain: 'im', actor: input.actor ?? (input.eventKind === 'legacy-policy-migrated' ? 'migration' : input.eventKind === 'policy-snapshot-restored' ? 'system' : 'user'),

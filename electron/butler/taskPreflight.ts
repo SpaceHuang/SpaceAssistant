@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { extractScriptPathFacts } from '../confirmation/extractors/scriptPathFacts'
+import { scanScriptPathLiterals } from './scriptPathLiteralScanner'
 import { getPreflightIssueMessageKey, type AutomationTaskMcpToolCandidate, type AutomationTaskPermission, type AutomationTaskToolRequirement, type PreflightClarificationReasonCode, type PreflightIssue, type PreflightReport, type SuggestedDirectory, type TargetBinding } from '../../src/shared/automationTaskTypes'
 import { TaskPathFactsProvider, type TaskPathFacts } from './taskPathFacts'
 import { resolveTaskTarget, type ProposedTaskTarget } from './taskTargetResolver'
@@ -305,8 +305,7 @@ function proposedTracePaths(
     }
     else if (item.toolName === 'run_script') {
       const code = typeof args.code === 'string' ? args.code : ''
-      const language = typeof args.language === 'string' ? args.language : 'python'
-      for (const scriptPath of extractScriptPathFacts(code, language).paths) add(scriptPath, true)
+      for (const scriptPath of scanScriptPathLiterals(code)) add(scriptPath, true)
     }
   }
   return [...paths].slice(0, 32)

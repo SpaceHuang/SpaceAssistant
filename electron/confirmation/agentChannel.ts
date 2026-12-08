@@ -1,17 +1,24 @@
-import type {
-  ApprovalCluePack,
-  ApprovalInvocation,
-  ApprovalInvocationResult,
-  ConfirmAnswererPolicy,
-  ConfirmOutcome,
-  ConfirmRequest,
-  ConfirmationChannel,
-  ExecutionLane
+import { createHash } from 'node:crypto'
+import {
+  SCRIPT_AUTO_REVIEW_MAX_BYTES,
+  type ApprovalCluePack,
+  type ApprovalInvocation,
+  type ApprovalInvocationResult,
+  type ConfirmAnswererPolicy,
+  type ConfirmOutcome,
+  type ConfirmRequest,
+  type ConfirmationChannel,
+  type ExecutionLane
 } from '../../src/shared/confirmation/types'
 import { signalChatCancel } from '../chatCancelRegistry'
-import type { AuditSink } from './channels'
-import { renderCommandSequence } from './extractors/commandSequenceExtractor'
+import { AGENT_TURN_TIMEOUT_ABORT_REASON } from '../../packages/agent-sdk/src/turn'
+import type { AuditSink } from './audit'
 import type { ApprovalAdmissionLike } from '../runtime/agentRuntime'
+
+function renderCommandSequence(parts: ReadonlyArray<{ text: string; connector?: string }>): string {
+  const kept = parts.filter((p) => p.text)
+  return kept.map((p, i) => (i === 0 ? p.text : `${p.connector ?? '&&'} ${p.text}`)).join(' ')
+}
 
 /** 审批调用默认超时上界（方案 §12-2 取值 30s）；req.timeoutMs / policy.timeoutMs 可覆盖，必须有上界。 */
 export const DEFAULT_AGENT_APPROVAL_TIMEOUT_MS = 30_000
@@ -105,11 +112,17 @@ export function deriveClueExtras(facts: ConfirmRequest['facts']): Partial<Approv
     }
     if (s.kind === 'network-egress' && !extras.url && s.domains.length > 0) extras.url = s.domains[0]
     // R3：MCP 调用事实 → 线索包（url 优先，其次 path；附脱敏入参摘要）
+    if (s.kind === 'script-source') {
+      extras.scriptSource = { language: s.language, code: s.code, byteLength: s.byteLength }
+    }
     if (s.kind === 'mcp-invocation') {
       if (!extras.url && s.targetUrl) extras.url = s.targetUrl
       if (!extras.targetPath && !extras.url && s.targetPath) extras.targetPath = s.targetPath
       if (!extras.argsDigest && s.argsDigest) extras.argsDigest = s.argsDigest
     }
+  }
+  if (facts.toolName === 'run_shell' && !extras.command && facts.summary?.text?.trim()) {
+    extras.command = facts.summary.text.trim()
   }
   const scriptAnalysis = facts.signals.find((signal) => signal.kind === 'script-analysis')
   const pathExtraction = facts.signals.find((signal) => signal.kind === 'script-path-extraction')
@@ -262,10 +275,14 @@ export class AgentChannel implements ConfirmationChannel {
       actor: 'agent',
       actorRef: { profileId, invocationId }
     })
-    const scriptReviewUndetermined = req.facts.toolName === 'run_script' && (
-      clue.scriptEvidence?.sufficiency !== 'sufficient' ||
-      clue.scriptApprovalBinding?.sha256 !== clue.scriptEvidence.contentDigest
+    const hasValidScriptSource = Boolean(
+      clue.scriptSource
+      && clue.scriptSource.byteLength <= SCRIPT_AUTO_REVIEW_MAX_BYTES
+      && Buffer.byteLength(clue.scriptSource.code, 'utf8') === clue.scriptSource.byteLength
+      && clue.scriptApprovalBinding?.sha256
+      && createHash('sha256').update(clue.scriptSource.code, 'utf8').digest('hex') === clue.scriptApprovalBinding.sha256
     )
+    const scriptReviewUndetermined = req.facts.toolName === 'run_script' && !hasValidScriptSource
     if (scriptReviewUndetermined) {
       this.deps.audit?.record({
         ts: Date.now(), event: 'confirm.outcome', lane: this.deps.lane,
@@ -313,6 +330,7 @@ export class AgentChannel implements ConfirmationChannel {
       profileId,
       // P1-4 通道打通：req.timeoutMs 优先（决策层/回答者配置下发），缺省 30s 上界
       timeoutMs: effectiveTimeoutMs,
+      timeoutControlledByCaller: true,
       ...(this.deps.deadlineAt !== undefined ? { deadlineAt: this.deps.deadlineAt } : {})
     }
 
@@ -321,14 +339,14 @@ export class AgentChannel implements ConfirmationChannel {
     // 不进入 ApprovalInvocationResult（审批执行链的结果契约，内层不存在「外部取消」的定义者）
     let result: ApprovalInvocationResult | { ok: false; cause: 'cancelled'; summary?: string }
     try {
-      // 有界性（I4）：invokeApproval 竞速超时上界——内层实现自身另有超时，这里是通道级兜底
+      // 有界性（I4）：AgentChannel 为唯一权威超时控制者，到期直接取消内层并结算 timeout
       result = await new Promise<ApprovalInvocationResult | { ok: false; cause: 'cancelled'; summary?: string }>((resolve) => {
         let settled = false
         let approvalRelease: (() => void) | null = null
         const cancelApprovalQueue = () => { this.deps.approvalAdmission?.cancel(innerRequestId) }
         const timer = setTimeout(() => {
           if (settled) return
-          signalChatCancel(innerRequestId)
+          signalChatCancel(innerRequestId, AGENT_TURN_TIMEOUT_ABORT_REASON)
           finish({ ok: false, cause: 'timeout' })
         }, invocation.timeoutMs)
         const finish = (r: ApprovalInvocationResult | { ok: false; cause: 'cancelled'; summary?: string }) => {

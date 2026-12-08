@@ -66,7 +66,6 @@ describe('createAgentRuntime(偏差 18:模块级状态 → 实例)', () => {
     expect(a.chatCancels).not.toBe(b.chatCancels)
     expect(a.toolRevocations).not.toBe(b.toolRevocations)
     expect(a.policyAuthorizationChanges).not.toBe(b.policyAuthorizationChanges)
-    expect(a.executionAdmission).not.toBe(b.executionAdmission)
     expect(a.safetyPermits).not.toBe(b.safetyPermits)
     expect(a.mcpGate).not.toBe(b.mcpGate)
     expect(a.builtinRegistry).not.toBe(b.builtinRegistry)

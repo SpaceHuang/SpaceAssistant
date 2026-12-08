@@ -2,13 +2,11 @@ import type { AgentTurnHost, AgentTurnPorts, ConfirmationPort } from '../../pack
 import type { CanonicalModelMessage, ModelProviderRegistry, PreparedModelCall } from '../../packages/agent-sdk/src/model'
 import type { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
 import type { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import type { SafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
-import type { ExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
+import type { ExecutionPermitStore, PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import type { HistoryPort } from '../../packages/agent-sdk/src/history'
 import type { ContextProjectionCommitter } from '../../packages/agent-sdk/src/context'
 import type { PermitBoundToolExecutionPort } from '../../packages/agent-sdk/src/toolExecutionPort'
 import type { CanonicalTurnMessage, ToolPreparationStage } from '../../packages/agent-sdk/src/turn'
-import type { PermitBinding } from '../../packages/agent-sdk/src/safetyPermit'
 import type { AgentTurnObserver } from '../../packages/agent-sdk/src/turn'
 import { resolveRegisteredToolName } from '../tools/registeredToolName'
 
@@ -41,8 +39,7 @@ export type HostedAgentTurnHostDependencies<TCall extends { invocationId: string
   budgetDroppedNames?: ReadonlySet<string>
   resolveRegisteredToolName?(providerToolName: string): string
   capabilities: CapabilityRegistry
-  permits: SafetyPermitStore
-  admission: ExecutionAdmissionCoordinator
+  permits: ExecutionPermitStore
   safetyGate: SafetyGate
   history: HistoryPort
   contextProjectionCommitter?: ContextProjectionCommitter
@@ -96,7 +93,7 @@ export function createHostedAgentTurnHost<
   if (!dependencies.toolRegistry) throw new Error('HOSTED_TOOL_REGISTRY_REQUIRED')
   if (!dependencies.capabilities) throw new Error('HOSTED_CAPABILITY_REGISTRY_REQUIRED')
   if (!dependencies.permits) throw new Error('HOSTED_SAFETY_PERMITS_REQUIRED')
-  if (!dependencies.admission) throw new Error('HOSTED_EXECUTION_ADMISSION_REQUIRED')
+  if (!dependencies.permits) throw new Error('HOSTED_EXECUTION_PERMITS_REQUIRED')
   if (!dependencies.safetyGate) throw new Error('HOSTED_SAFETY_GATE_REQUIRED')
   if (!dependencies.history) throw new Error('HOSTED_HISTORY_REQUIRED')
   if (typeof dependencies.prepareTool !== 'function') throw new Error('HOSTED_TOOL_PREPARATION_REQUIRED')

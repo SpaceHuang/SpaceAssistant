@@ -10,8 +10,7 @@ import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { ModelProviderRegistry } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { createPermitBoundToolExecutionPort } from '../../packages/agent-sdk/src/toolExecutionPort'
 import { runMigrations } from '../database/migrations'
 import { advanceProcessGeneration } from '../database/processGeneration'
@@ -521,7 +520,7 @@ describe('SqliteAgentHistory', () => {
         yield { type: 'finish', reason: 'tool-calls' } as const
       }
     })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const capabilities = new CapabilityRegistry()
     capabilities.define('park-sqlite-invocation', ['write_file'])
     const userMessage = { role: 'user' as const, content: 'write and wait' }
@@ -537,7 +536,7 @@ describe('SqliteAgentHistory', () => {
       prepareTool: async (call, stage) => ({ requestId: 'request', turnId: 'park-sqlite-turn', invocationId: call.invocationId,
         toolCallId: call.toolCallId, capabilityId: call.toolName, inputSnapshotHash: 'input', planDigest: 'plan', factsDigest: 'facts',
         authorizationVersion: 'auth-v1', phase: stage.kind === 'initial' ? 'initial-compat' as const : 'recheck' as const }),
-      toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+      toolExecution: createPermitBoundToolExecutionPort({ permits, allowedPhase: 'recheck',
         resolveExpected: async (call) => ({ requestId: 'request', turnId: 'park-sqlite-turn', invocationId: call.invocationId,
           toolCallId: call.toolCallId, capabilityId: call.toolName, inputSnapshotHash: 'input', planDigest: 'plan', factsDigest: 'facts',
           authorizationVersion: 'auth-v1', phase: 'recheck' }), execute: vi.fn(async () => ({ output: 'unused' })) }),
@@ -628,15 +627,14 @@ describe('SqliteAgentHistory', () => {
         yield { type: 'finish', reason: 'stop' }
       }
     })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await runAgentTurn({
       registry, routeId: 'sdk-terminal-commit', invocationId: 'sdk-terminal-commit-invocation', sessionId, turnId,
       sessionTranscriptBaseVersion: 0,
       request: { messages: [{ role: 'user', content: 'question' }], maxTokens: 10 }, maxModelTurns: 1, history,
       safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
       prepareTool: vi.fn(),
-      toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-        resolveExpected: async () => { throw new Error('tool execution is not expected') }, execute: async () => ({ output: undefined }) })
+      toolExecution: createPermitBoundToolExecutionPort({ permits, resolveExpected: async () => { throw new Error('tool execution is not expected') }, execute: async () => ({ output: undefined }) })
     })
 
     expect(conn.prepare('SELECT version,last_turn_id,status FROM session_transcript_checkpoints WHERE session_id=?').get(sessionId))
@@ -664,15 +662,14 @@ describe('SqliteAgentHistory', () => {
     registry.register({ routeId: 'sdk-failed-terminal', protocol: 'anthropic-messages', dialect: 'test-v1', adapterVersion: '1', modelId: 'test' }, {
       providerId: 'sdk-failed-terminal-provider', stream: async function* () { throw new Error('provider failed') }
     })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     await expect(runAgentTurn({
       registry, routeId: 'sdk-failed-terminal', invocationId: 'sdk-failed-terminal-invocation', sessionId, turnId,
       sessionTranscriptBaseVersion: 0, sessionTranscriptFailureMessages: [{ role: 'user', content: 'question' }],
       request: { messages: [{ role: 'user', content: 'question' }], maxTokens: 10 }, maxModelTurns: 1, history,
       safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
       prepareTool: vi.fn(),
-      toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-        resolveExpected: async () => { throw new Error('tool execution is not expected') }, execute: async () => ({ output: undefined }) })
+      toolExecution: createPermitBoundToolExecutionPort({ permits, resolveExpected: async () => { throw new Error('tool execution is not expected') }, execute: async () => ({ output: undefined }) })
     })).rejects.toThrow('provider failed')
 
     expect(conn.prepare('SELECT version,last_turn_id,status FROM session_transcript_checkpoints WHERE session_id=?').get(sessionId))
@@ -2267,7 +2264,7 @@ describe('SqliteAgentHistory', () => {
         throw new Error('provider disconnected')
       }
     })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await expect(runAgentTurn({
       registry, routeId: 'sqlite-sdk-failure', invocationId, turnId, sessionId,
@@ -2280,8 +2277,7 @@ describe('SqliteAgentHistory', () => {
       ], request: { messages: [{ role: 'user', content: 'question' }], maxTokens: 32 }, maxModelTurns: 1,
       safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: permits,
         policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
-      prepareTool: vi.fn(), toolExecution: createPermitBoundToolExecutionPort({ permits,
-        admission: new InMemoryExecutionAdmissionCoordinator(), resolveExpected: async () => { throw new Error('tool execution is not expected') },
+      prepareTool: vi.fn(), toolExecution: createPermitBoundToolExecutionPort({ permits, resolveExpected: async () => { throw new Error('tool execution is not expected') },
         execute: async () => ({ output: undefined }) })
     })).rejects.toThrow('provider disconnected')
 
@@ -3208,7 +3204,7 @@ describe('SqliteAgentHistory', () => {
           },
           read: (invocationId: string) => durableHistory.read(invocationId)
         }
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const onTurnFinished = vi.fn()
 
     const run = runAgentTurn({
@@ -3217,8 +3213,7 @@ describe('SqliteAgentHistory', () => {
       safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
       prepareTool: vi.fn(),
       toolExecution: createPermitBoundToolExecutionPort({
-        permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-        resolveExpected: async () => { throw new Error('tool execution is not expected') },
+        permits, resolveExpected: async () => { throw new Error('tool execution is not expected') },
         execute: async () => ({ output: undefined })
       }),
       observer: { onTurnFinished }
@@ -3256,7 +3251,7 @@ describe('SqliteAgentHistory', () => {
         yield { type: 'finish', reason: 'stop' }
       }
     })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await expect(runAgentTurn({
       registry, routeId, invocationId: turnId, turnId, history, sessionId,
@@ -3266,8 +3261,7 @@ describe('SqliteAgentHistory', () => {
       safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: permits,
         policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
       prepareTool: vi.fn(),
-      toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-        resolveExpected: async () => { throw new Error('tool execution is not expected') }, execute: async () => ({ output: undefined }) })
+      toolExecution: createPermitBoundToolExecutionPort({ permits, resolveExpected: async () => { throw new Error('tool execution is not expected') }, execute: async () => ({ output: undefined }) })
     })).resolves.toMatchObject({ text: 'leased answer' })
 
     expect((await history.read(turnId)).events.at(-1)).toMatchObject({ kind: 'invocation-completed' })
@@ -3303,7 +3297,7 @@ describe('SqliteAgentHistory', () => {
         throw new Error('local provider stream failure')
       }
     })
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
 
     await expect(runAgentTurn({
       registry, routeId, invocationId: turnId, turnId, history, sessionId,
@@ -3313,8 +3307,7 @@ describe('SqliteAgentHistory', () => {
       safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: permits,
         policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
       prepareTool: vi.fn(),
-      toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-        resolveExpected: async () => { throw new Error('tool execution is not expected') }, execute: async () => ({ output: undefined }) })
+      toolExecution: createPermitBoundToolExecutionPort({ permits, resolveExpected: async () => { throw new Error('tool execution is not expected') }, execute: async () => ({ output: undefined }) })
     })).rejects.toThrow()
 
     expect((await history.read(turnId)).events.at(-1)).toMatchObject({ kind: 'invocation-failed' })
@@ -4259,7 +4252,7 @@ describe('SqliteAgentHistory', () => {
       registry.register({ routeId: 'restart-route', protocol: 'anthropic-messages', dialect: 'test-v1', adapterVersion: '1', modelId: 'test' }, {
         providerId: 'restart-provider', stream: providerStream
       })
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const capabilities = new CapabilityRegistry()
       await expect(runAgentTurn({
         registry, routeId: 'restart-route', invocationId: 'inv-1', turnId: 'turn-1',
@@ -4267,8 +4260,7 @@ describe('SqliteAgentHistory', () => {
         safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
         prepareTool: vi.fn(),
         toolExecution: createPermitBoundToolExecutionPort({
-          permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-          resolveExpected: async () => { throw new Error('provider replay must not reach tool execution') },
+          permits, resolveExpected: async () => { throw new Error('provider replay must not reach tool execution') },
           execute: async () => ({ output: null })
         }),
         maxModelTurns: 1, history: reopenedHistory
@@ -4311,15 +4303,14 @@ describe('SqliteAgentHistory', () => {
       registry.register({ routeId: 'proposal-restart-route', protocol: 'anthropic-messages', dialect: 'test-v1', adapterVersion: '1', modelId: 'test' }, {
         providerId: 'proposal-restart-provider', stream: providerStream
       })
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       await expect(runAgentTurn({
         registry, routeId: 'proposal-restart-route', invocationId: 'inv-1', turnId: 'turn-1',
         request: { messages: [{ role: 'user', content: 'resume' }], maxTokens: 20 },
         safetyGate: new SafetyGate({ capabilities: new CapabilityRegistry(), permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
         prepareTool: vi.fn(),
         toolExecution: createPermitBoundToolExecutionPort({
-          permits, admission: new InMemoryExecutionAdmissionCoordinator(),
-          resolveExpected: async () => { throw new Error('provider replay must not reach tool execution') },
+          permits, resolveExpected: async () => { throw new Error('provider replay must not reach tool execution') },
           execute: async () => ({ output: null })
         }),
         maxModelTurns: 1, history: reopenedHistory
@@ -5003,13 +4994,13 @@ describe('SqliteAgentHistory', () => {
     })
     const capabilities = new CapabilityRegistry()
     capabilities.define('retry-invocation', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const events: Array<{ type: string; payload: Record<string, unknown> }> = []
     await expect(runAgentTurn({
       registry, routeId: 'retry-route', invocationId: 'retry-invocation', turnId: 'retry-turn', history,
       request: { messages: [{ role: 'user', content: 'recover' }], maxTokens: 9 }, maxModelTurns: 1,
       safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
-      prepareTool: async () => { throw new Error('unused') }, toolExecution: createPermitBoundToolExecutionPort(permits, new InMemoryExecutionAdmissionCoordinator(), async () => ({ output: 'unused' })),
+      prepareTool: async () => { throw new Error('unused') }, toolExecution: createPermitBoundToolExecutionPort({ permits, resolveExpected: async () => { throw new Error('unused') }, execute: async () => ({ output: 'unused' }) }),
       recoverProviderAttempt: async ({ messages, error, attempt }) => error && attempt === 1
         ? { reasonCode: 'CONTEXT_OVERFLOW', messages, retryEvent: { attempt: 1, code: 'provider_context_overflow' } }
         : undefined,
@@ -5321,7 +5312,7 @@ describe('SqliteAgentHistory', () => {
     })
     const capabilities = new CapabilityRegistry()
     capabilities.define('hosted-boundary-invocation', [])
-    const permits = new InMemorySafetyPermitStore()
+    const permits = new InMemoryExecutionPermitStore()
     const start = { compactionId: 'hosted-boundary-compaction', windowId: 'w1', inputSurfaceFingerprint: 'input', targetTokens: 10 }
     const summary = { compactionId: 'hosted-boundary-compaction', windowId: 'w1', outputWindowId: 'w2', summaryHash: 'hash', outputSurfaceFingerprint: 'output', candidate: {} }
 
@@ -5331,7 +5322,7 @@ describe('SqliteAgentHistory', () => {
       safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } }),
       prepareTool: async () => { throw new Error('unused') },
       toolExecution: createPermitBoundToolExecutionPort({
-        permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+        permits, allowedPhase: 'recheck',
         resolveExpected: async (call) => ({ requestId: call.invocationId, turnId: 'hosted-boundary-turn', invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, inputSnapshotHash: 'hash', planDigest: 'plan', factsDigest: 'facts', authorizationVersion: 'v1', phase: 'recheck' }),
         execute: async () => ({ output: undefined })
       }),

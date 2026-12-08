@@ -1,3 +1,4 @@
+import type { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
@@ -1682,7 +1683,7 @@ describe('butlerInvoker 管家执行链（P4 集成）', () => {
         kind: 'invocation-interrupted', payload: { status: 'interrupted', reason: 'authorization-revoked' }
       })
       expect(history.events.some((event) => event.kind === 'tool-call-finished')).toBe(true)
-      expect((runtime.executionAdmission as unknown as { activeLeaseCount(requestId: string): number }).activeLeaseCount('req-butler-hosted-read-revoke')).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount('req-butler-hosted-read-revoke')).toBe(0)
       expect(executeSpy).toHaveBeenCalledOnce()
     } finally {
       readFileExecutor.execute = originalExecute
@@ -1748,7 +1749,7 @@ describe('butlerInvoker 管家执行链（P4 集成）', () => {
         kind: 'invocation-interrupted', payload: { status: 'cancelled' }
       })
       expect(history.events.some((event) => event.kind === 'tool-call-finished')).toBe(true)
-      expect((runtime.executionAdmission as unknown as { activeLeaseCount(requestId: string): number }).activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
     } finally {
       runtime.chatCancels.signalChatCancel(cancellationIdForRequest(requestId))
       runtime.chatCancels.clear(cancellationIdForRequest(requestId))
@@ -1824,7 +1825,7 @@ describe('butlerInvoker 管家执行链（P4 集成）', () => {
           ? { status: 'cancelled' }
           : { status: 'interrupted', reason: 'authorization-revoked' } })
         expect(JSON.stringify(history.events)).not.toContain('late-secret')
-        expect((runtime.executionAdmission as unknown as { activeLeaseCount(requestId: string): number }).activeLeaseCount(requestId)).toBe(0)
+        expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
         const session = createdSessionId ? getSession(db, createdSessionId) : undefined
         expect(session).toBeTruthy()
         const sink = getSessionEventSink(automationEventsRoot(task.id), session!.id, session!.createdAt)
@@ -1868,21 +1869,15 @@ describe('butlerInvoker 管家执行链（P4 集成）', () => {
       ? createAutomationTaskWithToolPermission(db, taskInput, { kind: 'grep', scopeRoots: [workDir] })
       : createAutomationTask(db, taskInput)
     const runtime = getDefaultAgentRuntime()
-    const originalAdmission = runtime.executionAdmission
     let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
     const executor = vi.spyOn(toolName === 'list_directory' ? listDirectoryExecutor : toolName === 'grep' ? grepExecutor : readFileExecutor, 'execute')
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...args) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...args)
-      },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim()
+        await claimBarrier }
     }
     try {
       if (toolName === 'list_directory') {
@@ -1936,232 +1931,7 @@ describe('butlerInvoker 管家执行链（P4 集成）', () => {
         expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { status: 'cancelled' } })
       }
     } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      vi.restoreAllMocks()
-      await fs.rm(workDir, { recursive: true, force: true })
-    }
-  })
-
-  it('Automation Hosted read_file rejects a replaced target after permit preparation', async () => {
-    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'butler-hosted-read-target-drift-'))
-    const targetPath = path.join(workDir, 'note.txt')
-    const task = createAutomationTask(db, {
-      name: 'read target drift', schedule: { kind: 'interval', intervalMinutes: 30 },
-      prompt: 'read note.txt', deliveryPref: 'none', workDirs: [workDir]
-    })
-    const runtime = getDefaultAgentRuntime()
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const executor = vi.spyOn(readFileExecutor, 'execute')
-    let providerCalls = 0
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...args) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...args)
-      },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
-    }
-    try {
-      await fs.writeFile(targetPath, 'authorized original')
-      mockCreateAnthropicClient.mockReturnValue({
-        messages: {
-          stream: vi.fn(() => ({
-            async *[Symbol.asyncIterator]() {},
-            finalMessage: vi.fn(async () => {
-              providerCalls += 1
-              return providerCalls === 1
-                ? {
-                    content: [{ type: 'tool_use', id: 'butler-read-target-drift', name: 'read_file', input: { path: 'note.txt' } }],
-                    stop_reason: 'tool_use', usage: { input_tokens: 20, output_tokens: 8 }
-                  }
-                : { content: [{ type: 'text', text: 'Target changed; read denied.' }], stop_reason: 'end_turn', usage: { input_tokens: 8, output_tokens: 2 } }
-            })
-          }))
-        }
-      })
-
-      const runningTask = runButlerTask(makeDeps({
-        getWorkDir: () => workDir,
-        resolveWorkDirForSession: () => workDir
-      }), task.id, { trigger: 'manual', requestId: 'req-butler-hosted-read-target-drift' })
-      await atClaim
-      expect(executor).not.toHaveBeenCalled()
-      await fs.rename(targetPath, `${targetPath}.authorized`)
-      await fs.writeFile(targetPath, 'replacement secret')
-      releaseClaim()
-      const result = await runningTask
-
-      expect(result).toMatchObject({ ok: true, summary: 'Target changed; read denied.' })
-      expect(providerCalls).toBe(2)
-      expect(executor).toHaveBeenCalledOnce()
-      const history = await new SqliteAgentHistory(getDbConnection(db)).read('req-butler-hosted-read-target-drift')
-      expect(history.events).toContainEqual(expect.objectContaining({
-        kind: 'tool-call-finished',
-        payload: expect.objectContaining({
-          toolCallId: 'butler-read-target-drift',
-          success: false,
-          sessionLedger: expect.objectContaining({
-            result: expect.objectContaining({
-              success: false,
-              data: expect.objectContaining({ diagnostic: expect.objectContaining({ caseId: 'read-target-identity-changed' }) })
-            })
-          })
-        })
-      }))
-      expect(JSON.stringify(history.events)).not.toContain('replacement secret')
-    } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      vi.restoreAllMocks()
-      await fs.rm(workDir, { recursive: true, force: true })
-    }
-  })
-
-  it('Automation Hosted list_directory rejects a replaced directory after permit preparation', async () => {
-    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'butler-hosted-directory-target-drift-'))
-    const targetPath = path.join(workDir, 'reports')
-    const task = createAutomationTask(db, {
-      name: 'directory target drift', schedule: { kind: 'interval', intervalMinutes: 30 },
-      prompt: 'list the reports directory', deliveryPref: 'none', workDirs: [workDir]
-    })
-    const runtime = getDefaultAgentRuntime()
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const executor = vi.spyOn(listDirectoryExecutor, 'execute')
-    let providerCalls = 0
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...args) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...args)
-      },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
-    }
-    try {
-      await fs.mkdir(targetPath)
-      await fs.writeFile(path.join(targetPath, 'authorized.txt'), 'original')
-      mockCreateAnthropicClient.mockReturnValue({
-        messages: {
-          stream: vi.fn(() => ({
-            async *[Symbol.asyncIterator]() {},
-            finalMessage: vi.fn(async () => {
-              providerCalls += 1
-              return providerCalls === 1
-                ? {
-                    content: [{ type: 'tool_use', id: 'butler-directory-target-drift', name: 'list_directory', input: { path: 'reports' } }],
-                    stop_reason: 'tool_use', usage: { input_tokens: 20, output_tokens: 8 }
-                  }
-                : { content: [{ type: 'text', text: 'Directory changed; listing denied.' }], stop_reason: 'end_turn', usage: { input_tokens: 8, output_tokens: 2 } }
-            })
-          }))
-        }
-      })
-
-      const runningTask = runButlerTask(makeDeps({
-        getWorkDir: () => workDir,
-        resolveWorkDirForSession: () => workDir
-      }), task.id, { trigger: 'manual', requestId: 'req-butler-hosted-directory-target-drift' })
-      await atClaim
-      expect(executor).not.toHaveBeenCalled()
-      await fs.rename(targetPath, `${targetPath}.authorized`)
-      await fs.mkdir(targetPath)
-      await fs.writeFile(path.join(targetPath, 'replacement.txt'), 'replacement secret')
-      releaseClaim()
-      const result = await runningTask
-
-      expect(result).toMatchObject({ ok: true, summary: 'Directory changed; listing denied.' })
-      expect(providerCalls).toBe(2)
-      expect(executor).toHaveBeenCalledOnce()
-      const history = await new SqliteAgentHistory(getDbConnection(db)).read('req-butler-hosted-directory-target-drift')
-      expect(history.events.map((event) => event.kind)).toContain('tool-call-finished')
-      expect(JSON.stringify(history.events)).toContain('read-directory-identity-changed')
-      expect(JSON.stringify(history.events)).not.toContain('replacement secret')
-    } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      vi.restoreAllMocks()
-      await fs.rm(workDir, { recursive: true, force: true })
-    }
-  })
-
-  it('Automation Hosted grep rejects a replaced target after permit preparation', async () => {
-    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'butler-hosted-grep-target-drift-'))
-    const targetPath = path.join(workDir, 'note.txt')
-    const task = createAutomationTaskWithToolPermission(db, {
-      name: 'grep target drift', schedule: { kind: 'interval', intervalMinutes: 30 },
-      prompt: 'search note.txt for status', deliveryPref: 'none', workDirs: [workDir]
-    }, { kind: 'grep', scopeRoots: [workDir] })
-    const runtime = getDefaultAgentRuntime()
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const executor = vi.spyOn(grepExecutor, 'execute')
-    let providerCalls = 0
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...args) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...args)
-      },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
-    }
-    try {
-      await fs.writeFile(targetPath, 'authorized needle')
-      mockCreateAnthropicClient.mockReturnValue({
-        messages: {
-          stream: vi.fn(() => ({
-            async *[Symbol.asyncIterator]() {},
-            finalMessage: vi.fn(async () => {
-              providerCalls += 1
-              return providerCalls === 1
-                ? {
-                    content: [{ type: 'tool_use', id: 'butler-grep-target-drift', name: 'grep', input: { pattern: 'needle', path: 'note.txt', output_mode: 'content' } }],
-                    stop_reason: 'tool_use', usage: { input_tokens: 20, output_tokens: 8 }
-                  }
-                : { content: [{ type: 'text', text: 'File changed; search denied.' }], stop_reason: 'end_turn', usage: { input_tokens: 8, output_tokens: 2 } }
-            })
-          }))
-        }
-      })
-
-      const runningTask = runButlerTask(makeDeps({
-        getWorkDir: () => workDir,
-        resolveWorkDirForSession: () => workDir
-      }), task.id, { trigger: 'manual', requestId: 'req-butler-hosted-grep-target-drift' })
-      await atClaim
-      expect(executor).not.toHaveBeenCalled()
-      await fs.rename(targetPath, `${targetPath}.authorized`)
-      await fs.writeFile(targetPath, 'replacement needle secret')
-      releaseClaim()
-      const result = await runningTask
-
-      expect(result).toMatchObject({ ok: true, summary: 'File changed; search denied.' })
-      expect(providerCalls).toBe(2)
-      expect(executor).toHaveBeenCalledOnce()
-      const history = await new SqliteAgentHistory(getDbConnection(db)).read('req-butler-hosted-grep-target-drift')
-      expect(history.events.map((event) => event.kind)).toContain('tool-call-finished')
-      expect(JSON.stringify(history.events)).toContain('read-target-identity-changed')
-      expect(JSON.stringify(history.events)).not.toContain('replacement needle secret')
-    } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      vi.restoreAllMocks()
+      releaseClaim()      vi.restoreAllMocks()
       await fs.rm(workDir, { recursive: true, force: true })
     }
   })

@@ -1,8 +1,0 @@
-{
-  "id": "b39-async-wraps-requests",
-  "group": "previously-failed",
-  "patternIds": [
-    "A6"
-  ],
-  "coverage": "complete"
-}

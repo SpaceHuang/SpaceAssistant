@@ -1,6 +1,5 @@
 export const REQUIRED_RESULTS = Object.freeze({
   test: 'macOS',
-  golden_windows: 'Windows',
   sqlite_windows_x64: 'Windows x64',
   sqlite_macos_x64: 'macOS x64',
   sqlite_macos_arm64: 'macOS arm64',

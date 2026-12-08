@@ -1,8 +1,0 @@
-{
-  "id": "b38-class-wraps-subprocess",
-  "group": "previously-failed",
-  "patternIds": [
-    "A1"
-  ],
-  "coverage": "complete"
-}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { evaluateWriteFileAutoApproval } from './writeFileAutoApproval'
-import type { WritePathFact } from '../confirmation/extractors/writePathFacts'
+import type { WritePathFact } from '../pathSecurity'
 
 const base = {
   absPath: '/work/notes.txt',

@@ -174,7 +174,7 @@ describe('policy domain read IPC contract', () => {
     expect(overridden).toMatchObject({ status: 'committed', revision: 2 })
     const afterOverride = readImPolicySnapshot(conn, { supportedBehaviorVersions: ['im-standard-v2'] })
     expect(afterOverride.snapshot.ruleOverrides).toMatchObject({ 'remote-outside-write-deny': 'allow' })
-    await expect(write({}, { lane: 'wechat', expectedRevision: afterOverride.revision, change: { kind: 'rule-override', ruleId: 'script-unmodeled-path-ask', action: 'maybe' } })).rejects.toThrow('POLICY_ACTION_INVALID')
+    await expect(write({}, { lane: 'wechat', expectedRevision: afterOverride.revision, change: { kind: 'rule-override', ruleId: 'remote-outside-write-deny', action: 'maybe' } })).rejects.toThrow('POLICY_ACTION_INVALID')
     await expect(write({}, { lane: 'wechat', expectedRevision: afterOverride.revision, change: { kind: 'capability-permission', capabilityId: 'env.system', permission: 'superuser' } })).rejects.toThrow('POLICY_PERMISSION_INVALID')
     expect(readImPolicySnapshot(conn, { supportedBehaviorVersions: ['im-standard-v2'] })).toEqual(afterOverride)
     expect(conn.prepare('SELECT COUNT(*) AS count FROM policy_audit_events').get()).toEqual({ count: 2 })
@@ -300,6 +300,19 @@ describe('policy domain read IPC contract', () => {
       lane: 'wechat', expectedRevision: 3, change: { kind: 'rule-override', ruleId: 'im-write-ask', action: 'allow' }
     }) as { status: string }
     expect(lockedOverride.status).toBe('committed')
+    db.close()
+  })
+
+  it('notifies exposure/policy change hook on both wechat and feishu lanes after policy:write commits', async () => {
+    const db = createMemoryAppDb('policy-ipc-exposure-hook')
+    const conn = getDbConnection(db)
+    commitImPolicySnapshot(conn, { policyBehaviorVersion: 'im-standard-v2', snapshot: { selectedPackage: 'standard' }, updatedAt: 1, eventId: 'seed-hook' })
+    const onPolicyChanged = vi.fn()
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    registerPolicyIpc({ handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) } as never, db as never, { onPolicyChanged })
+    await handlers.get('policy:write')!({}, { lane: 'wechat', expectedRevision: 1, change: { kind: 'package', package: 'strict' } })
+    expect(onPolicyChanged).toHaveBeenCalledWith('wechat')
+    expect(onPolicyChanged).toHaveBeenCalledWith('feishu')
     db.close()
   })
 })

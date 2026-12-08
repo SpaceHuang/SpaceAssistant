@@ -1,4 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import type { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
+﻿import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { WebContents } from 'electron'
 import { appendMessage, createPersistedTurn, createSession, getSession, updateMessageContent } from '../database/operations'
 import { AppDatabase, getConfigValue, openDatabase, setConfigValue } from '../database'
@@ -18,7 +19,7 @@ import { listPersistedTurns } from '../database/operations'
 import { createSqliteSessionStorage } from '../sessionStorage/sqliteSessionStorage'
 import { ensureFinalRequestContextEvent, ensureRequestProjectionEvents, ensureRequestUsageEvent, ensureToolCallEvent, ensureToolResultEvent, ensureTurnEndEvent, getSessionEventSink, readSessionEvents, SessionEventWriter } from '../sessionEvents'
 import { ImChannel } from '../confirmation/imChannel'
-import { createImChannelForTest } from '../confirmation/imChannelTestUtils'
+import { createImChannelForTest } from '../testSupport/imChannelTestUtils'
 import { SqliteAgentHistory } from '../runtime/sqliteAgentHistory'
 import { readFileExecutor } from '../tools/builtinExecutors'
 import { writeFileExecutor } from '../tools/builtinExecutors'
@@ -146,6 +147,8 @@ vi.mock('../workDirManager', async (importOriginal) => {
 })
 
 import { runWeChatRemoteAgent as runWeChatRemoteAgentImpl } from './weChatRemoteAgent'
+import * as toolCallGateModule from '../confirmation/toolCallGate'
+const realEvaluateToolCallGate = toolCallGateModule.evaluateToolCallGate
 
 function makeDb(): AppDatabase {
   const db = openDatabase(':memory:')
@@ -337,15 +340,9 @@ describe('runWeChatRemoteAgent', () => {
       userId: 'wx-user@test', timestamp: new Date(1_000), raw: { client_id: 'msg-1' }
     }
     const reply = vi.fn()
-    const originalAdmission = runtime.executionAdmission
-    runtime.executionAdmission = {
-      markPermitConsumed: (...call) => originalAdmission.markPermitConsumed(...call),
-      beginDispatch: async (...call) => {
-        currentInbound = { ...currentInbound, raw: { client_id: 'msg-2-arrived-before-dispatch' } }
-        return originalAdmission.beginDispatch(...call)
-      },
-      invalidate: (...call) => originalAdmission.invalidate(...call),
-      settle: (...call) => originalAdmission.settle(...call)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; currentInbound = { ...currentInbound, raw: { client_id: 'msg-2-arrived-before-dispatch' } } }
     }
     const context = {
       ...args,
@@ -407,9 +404,7 @@ describe('runWeChatRemoteAgent', () => {
       expect(JSON.stringify(history.events)).not.toContain('msg-2-arrived-before-dispatch')
     } finally {
       executeReply.mockRestore()
-      mockGetWeChatBundle.mockReset()
-      runtime.executionAdmission = originalAdmission
-      setDefaultAgentRuntime(previousRuntime)
+      mockGetWeChatBundle.mockReset()      setDefaultAgentRuntime(previousRuntime)
       await fs.rm(workDir, { recursive: true, force: true })
       args.db.close()
     }
@@ -449,20 +444,13 @@ describe('runWeChatRemoteAgent', () => {
     args.db.flushSave()
     if (termination === 'revoke') runtime.toolRevocations.registerToolRevocationRequest(requestId, 'wechat', requestId)
 
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...dispatchArgs) => originalAdmission.markPermitConsumed(...dispatchArgs),
-      beginDispatch: async (...dispatchArgs) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...dispatchArgs)
-      },
-      invalidate: (...dispatchArgs) => originalAdmission.invalidate(...dispatchArgs),
-      settle: (...dispatchArgs) => originalAdmission.settle(...dispatchArgs)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
     const executeReply = vi.spyOn(wechatReplyExecutor, 'execute')
     const toolCallId = `wechat-reply-${termination}`
@@ -530,9 +518,7 @@ describe('runWeChatRemoteAgent', () => {
     } finally {
       releaseClaim()
       executeReply.mockRestore()
-      runtime.chatCancels.clear(requestId)
-      runtime.executionAdmission = originalAdmission
-      mockGetWeChatBundle.mockReset()
+      runtime.chatCancels.clear(requestId)      mockGetWeChatBundle.mockReset()
       setDefaultAgentRuntime(previousRuntime)
       await fs.rm(workDir, { recursive: true, force: true })
       args.db.close()
@@ -726,7 +712,7 @@ describe('runWeChatRemoteAgent', () => {
         expect(projected.find((event) => event.type === 'tool_result' && event.payload.toolUseId === toolCallId && !('diagnosticType' in event.payload))?.payload.result).toMatchObject({ executionOutcome: 'unknown-after-dispatch' })
         expect(projected.find((event) => event.type === 'turn_end')?.payload).toMatchObject({ turnId: args.requestId, reason: termination === 'cancel' ? 'cancelled' : 'interrupted' })
       } finally { await sink.close() }
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
     } finally {
       finishBotReply?.()
       executeReply.mockRestore()
@@ -914,16 +900,13 @@ describe('runWeChatRemoteAgent', () => {
     writePolicyPackages(args.db, packages)
     args.db.flushSave()
     runtime.toolRevocations.registerToolRevocationRequest(requestId, 'wechat', requestId)
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...values) => originalAdmission.markPermitConsumed(...values),
-      beginDispatch: async (...values) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...values) },
-      invalidate: (...values) => originalAdmission.invalidate(...values),
-      settle: (...values) => originalAdmission.settle(...values)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
     const executeSwitch = vi.spyOn(switchWorkDirExecutor, 'execute')
     let providerCalls = 0
@@ -998,9 +981,7 @@ describe('runWeChatRemoteAgent', () => {
     } finally {
       releaseClaim()
       runtime.chatCancels.clear(requestId)
-      releaseRemoteSession(session.id, requestId)
-      runtime.executionAdmission = originalAdmission
-      executeSwitch.mockRestore()
+      releaseRemoteSession(session.id, requestId)      executeSwitch.mockRestore()
       setDefaultAgentRuntime(previousRuntime)
       await fs.rm(currentDir, { recursive: true, force: true })
       await fs.rm(targetDir, { recursive: true, force: true })
@@ -1091,7 +1072,7 @@ describe('runWeChatRemoteAgent', () => {
       const result = await runningResult
       expect(result).toHaveProperty('error')
       expect(result.error).toMatchObject({ name: 'HostedTurnFinalizedError', outcome: termination === 'cancel' ? 'cancelled' : 'interrupted' })
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
       expect(providerCalls).toBe(1)
       expect(getSession(args.db, session.id)?.workDirProfileId).toBe('target-profile')
       const history = await new SqliteAgentHistory(getDbConnection(args.db)).read(requestId)
@@ -1512,16 +1493,13 @@ describe('runWeChatRemoteAgent', () => {
     writePolicyPackages(args.db, packages)
     args.db.flushSave()
     runtime.toolRevocations.registerToolRevocationRequest(requestId, 'wechat', requestId)
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...values) => originalAdmission.markPermitConsumed(...values),
-      beginDispatch: async (...values) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...values) },
-      invalidate: (...values) => originalAdmission.invalidate(...values),
-      settle: (...values) => originalAdmission.settle(...values)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
     const executeSwitch = vi.spyOn(switchSessionExecutor, 'execute')
     const toolCallId = `wechat-switch-session-${termination}`
@@ -1595,9 +1573,7 @@ describe('runWeChatRemoteAgent', () => {
     } finally {
       releaseClaim()
       runtime.chatCancels.clear(requestId)
-      runtime.toolRevocations.clearToolRevocationRequest(requestId)
-      runtime.executionAdmission = originalAdmission
-      executeSwitch.mockRestore()
+      runtime.toolRevocations.clearToolRevocationRequest(requestId)      executeSwitch.mockRestore()
       setDefaultAgentRuntime(previousRuntime)
       await fs.rm(workDir, { recursive: true, force: true })
       args.db.close()
@@ -1694,7 +1670,7 @@ describe('runWeChatRemoteAgent', () => {
       expect(history.events.find((event) => event.kind === 'tool-call-started')?.payload).toMatchObject({ toolCallId })
       expect(history.events.some((event) => event.kind === 'tool-call-finished' || event.kind === 'tool-call-not-dispatched')).toBe(true)
       expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { status: termination === 'cancel' ? 'cancelled' : 'interrupted' } })
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
       const sink = getSessionEventSink(workDir, callerSession.id, callerSession.createdAt)
       try {
         const events = await readSessionEvents(sink.eventsPath)
@@ -1957,16 +1933,13 @@ describe('runWeChatRemoteAgent', () => {
     writePolicyPackages(args.db, packages)
     args.db.flushSave()
     runtime.toolRevocations.registerToolRevocationRequest(requestId, 'wechat', requestId)
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...values) => originalAdmission.markPermitConsumed(...values),
-      beginDispatch: async (...values) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...values) },
-      invalidate: (...values) => originalAdmission.invalidate(...values),
-      settle: (...values) => originalAdmission.settle(...values)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
     const executeScript = vi.spyOn(runScriptExecutor, 'execute')
     const code = `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(markerPath)}, 'executed')`
@@ -2037,9 +2010,7 @@ describe('runWeChatRemoteAgent', () => {
       expect(history.events.some((event) => event.kind === 'tool-call-started' || event.kind === 'tool-call-finished')).toBe(false)
     } finally {
       releaseClaim()
-      runtime.chatCancels.clear(requestId)
-      runtime.executionAdmission = originalAdmission
-      executeScript.mockRestore()
+      runtime.chatCancels.clear(requestId)      executeScript.mockRestore()
       setDefaultAgentRuntime(previousRuntime)
       await fs.rm(workDir, { recursive: true, force: true })
     }
@@ -2131,7 +2102,7 @@ describe('runWeChatRemoteAgent', () => {
       expect(result).toHaveProperty('error')
       expect(result.error).toMatchObject({ name: 'HostedTurnFinalizedError', outcome: termination === 'cancel' ? 'cancelled' : 'interrupted' })
       expect(providerCalls).toBe(1)
-      expect(runtime.executionAdmission.activeLeaseCount(requestId)).toBe(0)
+      expect((runtime.safetyPermits as InMemoryExecutionPermitStore).activeLeaseCount(requestId)).toBe(0)
       const history = await new SqliteAgentHistory(getDbConnection(args.db)).read(requestId)
       expect(history.events.some((event) => event.kind === 'tool-call-started')).toBe(true)
       expect(history.events.some((event) => event.kind === 'tool-call-finished' || event.kind === 'tool-call-not-dispatched')).toBe(true)
@@ -2405,8 +2376,7 @@ describe('runWeChatRemoteAgent', () => {
     const previousRuntime = getDefaultAgentRuntime()
     const runtime = createDesktopAgentRuntime()
     setDefaultAgentRuntime(runtime)
-    const originalAdmission = runtime.executionAdmission
-    const originalRead = readFileExecutor.execute
+        const originalRead = readFileExecutor.execute
     const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wechat-hosted-read-claim-revoke-'))
     await fs.writeFile(path.join(workDir, 'note.txt'), 'must not read')
     const args = baseCtx(() => null)
@@ -2429,15 +2399,9 @@ describe('runWeChatRemoteAgent', () => {
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
     const executor = vi.spyOn(readFileExecutor, 'execute')
-    runtime.executionAdmission = {
-      markPermitConsumed: (...call) => originalAdmission.markPermitConsumed(...call),
-      beginDispatch: async (...call) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...call)
-      },
-      invalidate: (...call) => originalAdmission.invalidate(...call),
-      settle: (...call) => originalAdmission.settle(...call)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
     let providerCalls = 0
     mockRunToolChatSession.mockImplementation(async (invocation: never, _ports: never, options: never) => {
@@ -2484,9 +2448,7 @@ describe('runWeChatRemoteAgent', () => {
       })
       expect(history.events.some((event) => event.kind === 'tool-call-started' || event.kind === 'tool-call-finished')).toBe(false)
     } finally {
-      releaseClaim()
-      runtime.executionAdmission = originalAdmission
-      readFileExecutor.execute = originalRead
+      releaseClaim()      readFileExecutor.execute = originalRead
       setDefaultAgentRuntime(previousRuntime)
       vi.restoreAllMocks()
       await fs.rm(workDir, { recursive: true, force: true })

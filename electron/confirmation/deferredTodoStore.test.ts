@@ -219,4 +219,62 @@ describe('deferred todo authorization binding', () => {
     reopened.close()
     temp.cleanup()
   })
+
+  it('enforces session/identity capacity via transactional COUNT(*) and maintains invariants across randomized operations', () => {
+    const db = createMemoryAppDb()
+    const store = createDeferredTodoStore(db, { capacityLimits: { sessionLimit: 2, identityLimit: 3 } })
+    let now = 1_000
+    let seq = 0
+    const createdIds: string[] = []
+    let seed = 0x5f3759df
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 0x100000000
+    }
+    const sessions = ['sess-a', 'sess-b']
+    for (let step = 0; step < 80; step++) {
+      const r = nextRand()
+      if (r < 0.55) {
+        const originSessionId = sessions[step % sessions.length]!
+        const id = `rand-todo-${++seq}`
+        const res = store.tryCreate({
+          ...trustedTodo,
+          todoId: id,
+          invocationId: `rand-inv-${seq}`,
+          originSessionId,
+          createdAt: now,
+          expiresAt: now + 50
+        })
+        if (res.ok) createdIds.push(id)
+      } else if (r < 0.75 && createdIds.length > 0) {
+        const target = createdIds[Math.floor(nextRand() * createdIds.length)]!
+        store.invalidate(target, now)
+      } else if (r < 0.9 && createdIds.length > 0) {
+        const target = createdIds[Math.floor(nextRand() * createdIds.length)]!
+        store.claimForDispatch(target, {
+          channel: 'feishu', identityKey: 'identity-1', ownerId: 'owner-1', authorizationEpoch: 8,
+          originSessionId: 'sess-a', rule: trustedTodo.rule
+        }, now)
+        store.markConsumed(target, {
+          channel: 'feishu', identityKey: 'identity-1', ownerId: 'owner-1', authorizationEpoch: 8,
+          originSessionId: 'sess-a', rule: trustedTodo.rule
+        }, now)
+      } else {
+        now += 30
+        store.expireDue(now)
+      }
+      const activeBySession = getDbConnection(db).prepare(
+        `SELECT origin_session_id, COUNT(*) AS cnt FROM deferred_todos
+         WHERE identity_key='identity-1' AND state IN ('pending','dispatching') AND expires_at>?
+         GROUP BY origin_session_id`
+      ).all(now) as Array<{ origin_session_id: string; cnt: number }>
+      let totalIdentity = 0
+      for (const row of activeBySession) {
+        expect(row.cnt).toBeLessThanOrEqual(2)
+        totalIdentity += row.cnt
+      }
+      expect(totalIdentity).toBeLessThanOrEqual(3)
+    }
+    db.close()
+  })
 })

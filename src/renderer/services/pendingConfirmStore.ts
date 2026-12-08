@@ -12,6 +12,7 @@ export type PendingConfirmItem = {
   riskLevel: ToolRiskLevel
   diff?: ToolCallRecord['confirmDiff']
   shellSecurityHints?: ShellSecurityHints
+  executionIsolation?: ToolCallRecord['executionIsolation']
   autoApproveFallback?: AutoApproveFallback
   currentPageUrl?: string
   dangerInfo?: BrowserActDangerInfo
@@ -56,6 +57,7 @@ function sameItemPayload(a: ConfirmPayloadFields, b: ConfirmPayloadFields): bool
     && a.currentPageUrl === b.currentPageUrl
     && a.sessionTrustedHint === b.sessionTrustedHint
     && a.allowReuseOnce === b.allowReuseOnce
+    && a.executionIsolation === b.executionIsolation
     && JSON.stringify(a.input ?? null) === JSON.stringify(b.input ?? null)
     && JSON.stringify(a.diff ?? null) === JSON.stringify(b.diff ?? null)
     && JSON.stringify(a.shellSecurityHints ?? null) === JSON.stringify(b.shellSecurityHints ?? null)
@@ -160,6 +162,7 @@ class PendingConfirmStore {
         riskLevel: tool.riskLevel,
         ...(tool.confirmDiff ? { diff: tool.confirmDiff } : {}),
         ...(tool.shellSecurityHints ? { shellSecurityHints: tool.shellSecurityHints } : {}),
+        ...(tool.executionIsolation ? { executionIsolation: tool.executionIsolation } : {}),
         ...(tool.autoApproveFallback ? { autoApproveFallback: tool.autoApproveFallback } : {}),
         ...(tool.currentPageUrl ? { currentPageUrl: tool.currentPageUrl } : {}),
         ...(tool.dangerInfo ? { dangerInfo: tool.dangerInfo } : {}),
@@ -232,6 +235,7 @@ class PendingConfirmStore {
         current.riskLevel = result.confirmation.riskLevel
         if (!current.memoryTiers?.length && result.confirmation.memoryTiers.length) current.memoryTiers = result.confirmation.memoryTiers.map((tier) => ({ label: tier.label, key: { kind: 'path', path: '', level: 'zone' } }))
         if (result.confirmation.shellSecurityHints) current.shellSecurityHints = result.confirmation.shellSecurityHints
+        if (result.confirmation.executionIsolation) current.executionIsolation = result.confirmation.executionIsolation
         if (result.confirmation.autoApproveFallback) current.autoApproveFallback = result.confirmation.autoApproveFallback
         if (result.confirmation.browser.currentPageUrl) current.currentPageUrl = result.confirmation.browser.currentPageUrl
         if (result.confirmation.browser.dangerInfo) current.dangerInfo = result.confirmation.browser.dangerInfo

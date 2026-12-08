@@ -189,8 +189,23 @@ async function runWith(materials: AgentInvocationMaterials, mcpPorts: ReturnType
   const { invocation, ports } = assembled
   ports.toolRevocations = undefined
   ports.mcp = mcpPorts
+  const hostedAgentSdk = {
+    ...assembled.agentSdk,
+    createHostedTurnRuntime: (input: Parameters<typeof assembled.agentSdk.createHostedTurnRuntime>[0]) =>
+      assembled.agentSdk.createHostedTurnRuntime({
+        ...input,
+        confirmationAdapter: {
+          cancel: () => undefined,
+          publish: () => undefined,
+          createChannel: () => ({
+            request: async () => ({ kind: 'approved', cause: 'user-approved' }),
+            cancel: () => undefined
+          })
+        } as never
+      })
+  }
   const handoff = createHostedTurnHandoff({
-    agentSdk: assembled.agentSdk as never, history: ports.history!, invocationId: invocation.trace.turnId,
+    agentSdk: hostedAgentSdk as never, history: ports.history!, invocationId: invocation.trace.turnId,
     turnId: invocation.trace.turnId, routeId: materials.providerRouteId!, recoverProviderAttempt: assembled.agentSdk.recoverProviderAttempt
   })
   const result = await runToolChatSession(invocation, ports, { onHostedTurnHandoff: handoff })

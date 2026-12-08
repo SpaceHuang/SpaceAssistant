@@ -5,7 +5,6 @@ import { getDbConnection } from '../database/sqliteStore'
 import { commitImPolicySnapshot } from '../confirmation/imPolicyStore'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 import { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { createDeferredApprovalIngress } from './deferredApprovalIngress'
 import { createDeferredResumeCoordinator } from './deferredResumeCoordinator'
 import { runImWorkflowSkillFlow } from './imWorkflowSkillHarness'
@@ -24,7 +23,7 @@ describe('IM end-to-end recovery acceptance', () => {
     const todo = todoStore.create({ todoId: 'publish-todo', invocationId: 'publish-invocation', channel: 'feishu',
       identityKey: 'user', ownerId: 'owner', authorizationEpoch: 2, rule, workflowId: 'workflow', taskId: 'task',
       stepId: 'publish', planRevision: 1, originSessionId: sessionId, createdAt: Date.now(), expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
     intents.linkTodo(todo.invocationId, todo.todoId)

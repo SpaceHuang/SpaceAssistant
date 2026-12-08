@@ -2,16 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { DEFAULT_WECHAT_CONFIG } from '../../src/shared/wechatTypes'
 import { createWeChatOutboundRegisteredTools, projectOutboundDeliveryPolicyFacts } from './wechatOutboundRegisteredTools'
-import { executeRegisteredTool } from './toolInvocationCoordinator'
-import { createPermitBoundCoordinatorDispatch } from './permitBoundCoordinatorDispatch'
+import { runRegisteredToolTest } from '../testSupport/runRegisteredToolTest'
 import { createRegisteredAgentTurnTools } from './registeredAgentTurnTools'
 import { TypedToolRegistry } from './plannedToolRegistry'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
 import { ToolRevocationRegistry } from '../toolRevocationRegistry'
 import { executeWeChatSend, WeChatOutboundExecutionUncertainError } from './weChatToolExecutor'
@@ -80,7 +78,7 @@ describe('WeChat outbound prepared registrations', () => {
     }
     const [sendTool] = createWeChatOutboundRegisteredTools({ send: executor as never, reply: { name: 'wechat_reply', execute: vi.fn() } as never })
 
-    const result = await executeRegisteredTool(sendTool!, { userId: 'recipient', text: 'hello from desktop' }, {
+    const result = await runRegisteredToolTest(sendTool!, { userId: 'recipient', text: 'hello from desktop' }, {
       requestId: 'desktop-active-send-request', toolUseId: 'desktop-active-send-call', signal: new AbortController().signal,
       userConfirmationReceipt: 'confirmation:user-approved', userConfirmationAnswerer: 'user',
       executionContext: { workDir, sessionId, lane: 'desktop', wechatConfig: config } as never
@@ -105,7 +103,7 @@ describe('WeChat outbound prepared registrations', () => {
       reply: { name: 'wechat_reply', execute: reply } as never
     })
 
-    const result = await executeRegisteredTool(replyTool!, { text: 'Approved reply text' }, {
+    const result = await runRegisteredToolTest(replyTool!, { text: 'Approved reply text' }, {
       requestId: 'request-text-reply', toolUseId: 'reply-text-only', signal: new AbortController().signal,
       executionContext: runtime as never
     }, { confirm: async () => true, dispatch: async (_handle, _context, execute) => execute(new AbortController().signal) })
@@ -134,7 +132,7 @@ describe('WeChat outbound prepared registrations', () => {
     })
     const input = { userId: 'wechat-user-approved', text: 'send report', filePath: 'private-export.txt' }
     let gateCalls = 0
-    const result = await executeRegisteredTool(sendTool!, input, {
+    const result = await runRegisteredToolTest(sendTool!, input, {
       requestId: 'cached-allow-sensitive-outbound', toolUseId: 'cached-allow-sensitive-outbound-call', signal: new AbortController().signal,
       executionContext: runtime as never
     }, {
@@ -174,7 +172,7 @@ describe('WeChat outbound prepared registrations', () => {
       const tool = toolName === 'wechat_send' ? send! : reply!
       const input = toolName === 'wechat_send' ? { userId: 'third-party', text: body } : { text: body }
 
-      await expect(executeRegisteredTool(tool, input, {
+      await expect(runRegisteredToolTest(tool, input, {
         requestId: `confirmed-sensitive-${toolName}`, toolUseId: `confirmed-sensitive-${toolName}-call`,
         signal: new AbortController().signal, executionContext: runtime as never,
         userConfirmationReceipt: 'confirmation:user-approved', userConfirmationAnswerer: 'user'
@@ -191,7 +189,7 @@ describe('WeChat outbound prepared registrations', () => {
       send: { name: 'wechat_send', execute: vi.fn() } as never,
       reply: { name: 'wechat_reply', execute: reply } as never
     })
-    await executeRegisteredTool(replyTool!, { text: 'hello', userId: 'attacker-recipient' }, {
+    await runRegisteredToolTest(replyTool!, { text: 'hello', userId: 'attacker-recipient' }, {
       requestId: 'request-delivery-binding', toolUseId: 'reply-delivery-binding', signal: new AbortController().signal,
       executionContext: runtime as never
     }, {
@@ -208,61 +206,6 @@ describe('WeChat outbound prepared registrations', () => {
     expect(context.outboundDeliveryFacts).toMatchObject({ modelRecipient: expect.any(String) })
   })
 
-  it.each(['wechat_send', 'wechat_reply'] as const)(
-    '真实 %s adapter 在 claim barrier 中授权版本变化时不触发出站执行器',
-    async (toolName) => {
-      const runtime = makeRuntime()
-      const requestId = `request-${toolName}-version`
-      const toolUseId = `call-${toolName}-version`
-      const input = toolName === 'wechat_send' ? { userId: 'target-user', text: 'must not send' } : { text: 'must not reply' }
-      const executor = vi.fn(async () => ({ success: true }))
-      const adapters = createWeChatOutboundRegisteredTools({
-        send: { name: 'wechat_send', execute: toolName === 'wechat_send' ? executor : vi.fn() } as never,
-        reply: { name: 'wechat_reply', execute: toolName === 'wechat_reply' ? executor : vi.fn() } as never
-      })
-      const registered = adapters.find((tool) => tool.name === toolName)!
-      const revocations = new ToolRevocationRegistry()
-      revocations.registerToolRevocationRequest(requestId, 'wechat', `turn-${toolName}-version`)
-      const ledger = new InMemoryExecutionAdmissionCoordinator()
-      let reachedClaim!: () => void
-      let releaseClaim!: () => void
-      const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-      const barrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-      const admission = {
-        markPermitConsumed: (permitId: string, binding: Parameters<typeof ledger.markPermitConsumed>[1]) => ledger.markPermitConsumed(permitId, binding),
-        beginDispatch: async (...args: Parameters<typeof ledger.beginDispatch>) => {
-          reachedClaim()
-          await barrier
-          return ledger.beginDispatch(...args)
-        },
-        invalidate: (...args: Parameters<typeof ledger.invalidate>) => ledger.invalidate(...args),
-        settle: (permitId: string) => ledger.settle(permitId)
-      }
-      let authorizationVersion = 'wechat-policy-v1'
-      const dispatch = createPermitBoundCoordinatorDispatch({
-        requestId, turnId: `turn-${toolName}-version`, canonicalInput: input,
-        authorizationVersion, currentAuthorizationVersion: () => authorizationVersion,
-        targetVersion: 'wechat-target-v1', phase: 'recheck', initialFactsHash: 'facts-v1',
-        isAllowed: () => !revocations.isToolRevoked(requestId, toolName),
-        recheck: async () => ({ allowed: true, authorizationVersion: 'wechat-policy-v1', targetVersion: 'wechat-target-v1', factsHash: 'facts-v1' }),
-        safetyPolicy: { evaluate: async () => ({ kind: 'allow' as const, authorizationVersion: 'wechat-policy-v1' }) },
-        toolRevocations: revocations, admission
-      })
-      const signal = new AbortController().signal
-      const result = executeRegisteredTool(registered, input, {
-        requestId, toolUseId, signal, executionContext: runtime as never
-      }, { confirm: async () => true, dispatch })
-
-      await atClaim
-      expect(executor).not.toHaveBeenCalled()
-      authorizationVersion = 'wechat-policy-v2'
-      releaseClaim()
-      await expect(result).rejects.toThrow('AUTHORIZATION_STALE')
-      expect(executor).not.toHaveBeenCalled()
-      expect(ledger.activeLeaseCount(requestId)).toBe(0)
-    }
-  )
-
   it('确认后入站 messageId 被替换时在 dispatch 前拒绝 reply', async () => {
     const runtime = makeRuntime()
     const reply = vi.fn(async () => ({ success: true }))
@@ -272,7 +215,7 @@ describe('WeChat outbound prepared registrations', () => {
     })
     let dispatched = false
 
-    await expect(executeRegisteredTool(replyTool!, { text: 'hello' }, {
+    await expect(runRegisteredToolTest(replyTool!, { text: 'hello' }, {
       requestId: 'request-approved', toolUseId: 'reply-1', signal: new AbortController().signal,
       executionContext: runtime as never
     }, {
@@ -299,7 +242,7 @@ describe('WeChat outbound prepared registrations', () => {
       reply: { name: 'wechat_reply', execute: reply } as never
     })
     let dispatched = false
-    await expect(executeRegisteredTool(replyTool!, { text: 'hello' }, {
+    await expect(runRegisteredToolTest(replyTool!, { text: 'hello' }, {
       requestId: 'request-stale-reply-session', toolUseId: 'reply-stale-session', signal: new AbortController().signal,
       executionContext: runtime as never
     }, {
@@ -329,11 +272,9 @@ describe('WeChat outbound prepared registrations', () => {
     const invocationId = 'inv-wechat-reply-confirm-message-drift'
     const requestId = 'request-wechat-reply-confirm-message-drift'
     const turnId = 'turn-wechat-reply-confirm-message-drift'
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId, turnId, registry: toolRegistry, permits, admission,
-      createExecutionContext: () => runtime,
+      requestId, turnId, registry: toolRegistry, permits, createExecutionContext: () => runtime,
       resolveAuthorizationVersion: () => 'wechat-policy-v1'
     })
     const capabilities = new CapabilityRegistry()
@@ -374,7 +315,7 @@ describe('WeChat outbound prepared registrations', () => {
     }))
     expect(events.some(({ kind }) => kind === 'tool-call-started' || kind === 'tool-call-finished')).toBe(false)
     expect(events.at(-1)?.kind).toBe('invocation-completed')
-    expect(admission.activeLeaseCount(requestId)).toBe(0)
+    expect(permits.activeLeaseCount(requestId)).toBe(0)
   })
 
   it('执行时仍以准备记录里的工作目录和远程消息身份构造 reply 上下文', async () => {
@@ -385,7 +326,7 @@ describe('WeChat outbound prepared registrations', () => {
       reply: { name: 'wechat_reply', execute: reply } as never
     })
 
-    await expect(executeRegisteredTool(replyTool!, { text: 'hello' }, {
+    await expect(runRegisteredToolTest(replyTool!, { text: 'hello' }, {
       requestId: 'request-approved', toolUseId: 'reply-2', signal: new AbortController().signal,
       executionContext: runtime as never
     }, {
@@ -419,11 +360,9 @@ describe('WeChat outbound prepared registrations', () => {
     })
     const registry = new TypedToolRegistry()
     registry.register(replyTool!)
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId: 'request-reply-revoke', turnId: 'turn-reply-revoke', registry, permits, admission,
-      toolRevocations: revocations,
+      requestId: 'request-reply-revoke', turnId: 'turn-reply-revoke', registry, permits, toolRevocations: revocations,
       createExecutionContext: () => ({ runtimeContext: runtime }),
       resolveAuthorizationVersion: () => 'wechat-policy-v1'
     })
@@ -464,7 +403,7 @@ describe('WeChat outbound prepared registrations', () => {
     expect(events.some(({ kind }) => kind === 'tool-call-not-dispatched')).toBe(false)
     expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { reason: 'authorization-revoked' } })
     expect(providerCalls).toBe(1)
-    expect(admission.activeLeaseCount('request-reply-revoke')).toBe(0)
+    expect(permits.activeLeaseCount('request-reply-revoke')).toBe(0)
     expect(send).toBeDefined()
   })
 
@@ -487,11 +426,9 @@ describe('WeChat outbound prepared registrations', () => {
     })
     const registry = new TypedToolRegistry()
     registry.register(sendTool!)
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId: 'request-send-revoke', turnId: 'turn-send-revoke', registry, permits, admission,
-      toolRevocations: revocations,
+      requestId: 'request-send-revoke', turnId: 'turn-send-revoke', registry, permits, toolRevocations: revocations,
       createExecutionContext: () => ({ runtimeContext: runtime }),
       resolveAuthorizationVersion: () => 'wechat-policy-v1'
     })
@@ -532,7 +469,7 @@ describe('WeChat outbound prepared registrations', () => {
     expect(events.some(({ kind }) => kind === 'tool-call-not-dispatched')).toBe(false)
     expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { reason: 'authorization-revoked' } })
     expect(providerCalls).toBe(1)
-    expect(admission.activeLeaseCount('request-send-revoke')).toBe(0)
+    expect(permits.activeLeaseCount('request-send-revoke')).toBe(0)
   })
 
   it.each(['wechat_send', 'wechat_reply'] as const)(
@@ -561,11 +498,9 @@ describe('WeChat outbound prepared registrations', () => {
       const tool = adapters.find((adapter) => adapter.name === toolName)!
       const registry = new TypedToolRegistry()
       registry.register(tool)
-      const permits = new InMemorySafetyPermitStore()
-      const admission = new InMemoryExecutionAdmissionCoordinator()
+      const permits = new InMemoryExecutionPermitStore()
       const tools = createRegisteredAgentTurnTools({
-        requestId, turnId, registry, permits, admission,
-        toolRevocations: revocations,
+        requestId, turnId, registry, permits, toolRevocations: revocations,
         createExecutionContext: () => ({ runtimeContext: runtime }),
         resolveAuthorizationVersion: () => 'wechat-policy-v1'
       })
@@ -601,7 +536,7 @@ describe('WeChat outbound prepared registrations', () => {
       expect(events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { reason: 'authorization-revoked' } })
       expect(events.find(({ kind }) => kind === 'tool-call-finished')?.payload).toMatchObject({ executionOutcome: 'unknown-after-dispatch', invocationDisposition: 'authorization-invalidated' })
       expect(providerCalls).toBe(1)
-      expect(admission.activeLeaseCount(requestId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId)).toBe(0)
     }
   )
 })

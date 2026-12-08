@@ -1,5 +1,5 @@
 /** SQLite schema version; bump when DDL changes require migration steps. */
-export const DB_SCHEMA_VERSION = 127
+export const DB_SCHEMA_VERSION = 128
 
 /** wiki-shared-centralized-storage：持久化项目到 WorkDir 的映射。 */
 export const WIKI_PROJECTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS wiki_projects (
@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS deferred_todos (
   plan_revision INTEGER NOT NULL CHECK(plan_revision > 0),
   origin_session_id TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('pending','dispatching','consumed','invalidated','expired')),
+  checkpoint_id TEXT,
+  checkpoint_workflow_revision INTEGER,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -220,66 +222,14 @@ CREATE INDEX IF NOT EXISTS idx_deferred_todos_scope_state_expiry
 CREATE INDEX IF NOT EXISTS idx_deferred_todos_task_state
   ON deferred_todos(origin_session_id,workflow_id,task_id,plan_revision,state);
 
-CREATE TABLE IF NOT EXISTS deferred_todo_capacity_reservations (
-  reservation_id TEXT PRIMARY KEY NOT NULL,
-  invocation_id TEXT NOT NULL UNIQUE,
-  session_id TEXT NOT NULL,
-  identity_key TEXT NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ('prepared','pending','released','expired')),
-  created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_deferred_capacity_identity_state
-  ON deferred_todo_capacity_reservations(identity_key,state,expires_at);
-CREATE INDEX IF NOT EXISTS idx_deferred_capacity_session_state
-  ON deferred_todo_capacity_reservations(session_id,identity_key,state,expires_at);
-
-CREATE TABLE IF NOT EXISTS security_action_intents (
-  invocation_id TEXT PRIMARY KEY NOT NULL,
-  session_id TEXT NOT NULL,
-  workflow_id TEXT NOT NULL,
-  task_id TEXT NOT NULL,
-  step_id TEXT NOT NULL,
-  plan_revision INTEGER NOT NULL CHECK(plan_revision > 0),
-  envelope_invocation_id TEXT NOT NULL,
-  todo_id TEXT,
-  checkpoint_id TEXT,
-  checkpoint_workflow_revision INTEGER,
-  state TEXT NOT NULL CHECK(state IN ('prepared','todo_linked','checkpoint_committed','notified')),
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS security_action_intent_outbox (
-  outbox_id TEXT PRIMARY KEY NOT NULL,
-  invocation_id TEXT NOT NULL,
-  action TEXT NOT NULL CHECK(action IN ('link_todo','commit_checkpoint')),
-  state TEXT NOT NULL CHECK(state IN ('pending','applied','discarded')),
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  UNIQUE(invocation_id,action)
-);
-
 CREATE TABLE IF NOT EXISTS deferred_execution_results (
   todo_id TEXT PRIMARY KEY NOT NULL,
   invocation_id TEXT NOT NULL UNIQUE,
   dispatch_key TEXT NOT NULL UNIQUE,
   state TEXT NOT NULL CHECK(state IN ('dispatching','completion_outboxed','delivered','outcome_unknown')),
+  outbox_state TEXT CHECK(outbox_state IS NULL OR outbox_state IN ('pending','delivered')),
   result_json TEXT,
   dispatch_started_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS deferred_completion_outbox (
-  outbox_id TEXT PRIMARY KEY NOT NULL,
-  todo_id TEXT NOT NULL UNIQUE,
-  invocation_id TEXT NOT NULL UNIQUE,
-  dispatch_key TEXT NOT NULL,
-  result_json TEXT NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ('pending','delivered')),
-  created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
 

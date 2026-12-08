@@ -1,8 +1,0 @@
-{
-  "id": "b44-with-wraps-relative-write",
-  "group": "previously-failed",
-  "patternIds": [
-    "A8"
-  ],
-  "coverage": "complete"
-}

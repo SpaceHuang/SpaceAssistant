@@ -156,15 +156,18 @@ describe('projection build supervisor', () => {
   })
 
   it('consumes a rejected scope at retryAfter without another external request', async () => {
+    vi.useFakeTimers()
     const temp = createTempDatabase('projection-due-retry-reopen-')
     let db = temp.db
     let handle: ReturnType<ReturnType<typeof createProjectionBuildSupervisor>['start']> | undefined
     try {
-      const retryAfter = Date.now() + 100
+      const baseNow = 1_700_000_000_000
+      vi.setSystemTime(baseNow)
+      const retryAfter = baseNow + 100
       const session = createSession(db, { name: 'projection due retry', model: 'test' })
       const scopeKey = encodeProjectionScopeKey({ scope: 'chatBodyV1', specVersion: CHAT_BODY_PROJECTION_SPEC_VERSION })
       const service = createProjectionService(createSqliteProjectionStateStore(db), { processGeneration: () => 1,
-        connectionEpoch: () => 1, createToken: () => 'due-retry-token', now: Date.now })
+        connectionEpoch: () => 1, createToken: () => 'due-retry-token', now: () => baseNow })
       service.ensureInvalid({ sessionId: session.id, scopeKey, sessionGeneration: session.generation })
       const lease = service.beginRebuild({ sessionId: session.id, scopeKey, sessionGeneration: session.generation })!
       service.reject(lease, { failureCaseJson: '{"case":"CONTENT_UNAVAILABLE","caseId":"TEMPORARY"}', attempts: 1, retryAfter })
@@ -182,24 +185,19 @@ describe('projection build supervisor', () => {
         blobs: { write: async () => { throw new Error('no blob expected') } }, limits: { maxRows: 1, maxBytes: 1024 },
         maxChunksPerSlice: 1, now: Date.now })
       handle = supervisor.start()
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await vi.advanceTimersByTimeAsync(0)
       expect(reads).toBe(0)
-      // Poll against a generous bound: under a loaded full-suite run the worker can be
-      // scheduled after retryAfter even though a fixed 120ms sleep has elapsed.
-      for (let attempts = 0; attempts < 6_000 && reads === 0; attempts += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10))
-      }
+      await vi.advanceTimersByTimeAsync(99)
+      expect(reads).toBe(0)
+      await vi.advanceTimersByTimeAsync(1)
       expect(reads).toBeGreaterThan(0)
-      for (let attempts = 0; attempts < 20 && restartedService.get(session.id, scopeKey)?.status !== 'valid'; attempts += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 2))
-      }
-      expect(restartedService.get(session.id, scopeKey)).toMatchObject({ status: 'valid' })
+      await vi.waitFor(() => expect(restartedService.get(session.id, scopeKey)).toMatchObject({ status: 'valid' }))
     } finally {
       handle?.stop()
       await handle?.quiesce()
       temp.cleanup(db)
     }
-  }, 75_000)
+  })
 
   it('backs off repeated claim failures and caps the delay', async () => {
     vi.useFakeTimers()

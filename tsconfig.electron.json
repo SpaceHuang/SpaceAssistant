@@ -14,5 +14,5 @@
     "paths": {}
   },
   "include": ["electron/**/*.ts", "electron/**/*.d.ts", "src/shared/**/*.ts"],
-  "exclude": ["electron/**/*.test.ts", "src/**/*.test.ts", "src/**/*.test.tsx"]
+  "exclude": ["electron/**/*.test.ts", "electron/testSupport/**/*.ts", "src/**/*.test.ts", "src/**/*.test.tsx"]
 }

@@ -53,7 +53,7 @@ export function isAgentSdkSpecifier(specifier) {
 export function scanSharedDependencies(directory = sharedDir, repositoryRoot = root) {
   const failures = []
   for (const file of filesUnder(directory)) {
-    const rel = path.relative(repositoryRoot, file)
+    const rel = path.relative(repositoryRoot, file).replace(/\\/g, '/')
     for (const spec of importsFrom(readFileSync(file, 'utf8'), file)) {
       if (isAgentSdkSpecifier(spec)) {
         failures.push(`${rel}: src/shared 不得依赖 Agent SDK (${spec})`)

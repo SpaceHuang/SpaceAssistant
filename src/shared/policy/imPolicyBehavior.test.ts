@@ -37,7 +37,7 @@ describe('common IM policy behavior', () => {
         'unknown-write-execute': 'auto-evaluator', 'human-required': 'ask', outbound: 'ask'
       },
       loose: {
-        'ordinary-read': 'allow', 'low-risk-create': 'allow', 'low-risk-edit': 'allow', 'ordinary-navigation': 'allow', 'public-search': 'allow', 'time-query': 'allow', 'certified-clean-script': 'allow', 'ordinary-browser-action': 'ask', 'low-risk-feishu-write': 'ask', 'overwrite-delete': 'ask',
+        'ordinary-read': 'allow', 'low-risk-create': 'allow', 'low-risk-edit': 'allow', 'ordinary-navigation': 'allow', 'public-search': 'allow', 'time-query': 'allow', 'certified-clean-script': 'ask', 'ordinary-browser-action': 'ask', 'low-risk-feishu-write': 'ask', 'overwrite-delete': 'ask',
         'unknown-write-execute': 'ask', outbound: 'ask', 'human-required': 'ask'
       },
       custom: {

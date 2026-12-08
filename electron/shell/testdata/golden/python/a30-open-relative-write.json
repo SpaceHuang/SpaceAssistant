@@ -1,8 +1,0 @@
-{
-  "id": "a30-open-relative-write",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A8"
-  ],
-  "coverage": "complete"
-}

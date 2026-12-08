@@ -34,7 +34,6 @@ describe('IM standard re-review blockers', () => {
     const os = await import('node:os')
     const path = await import('node:path')
     const { createAgentSdkSafetyPolicy, createAgentSdkStructuralPermitHandoff, markAgentSdkSafetyDecisionConfirmed } = await import('./agentSdkSafetyPolicy')
-    const { ReadConfirmationRegistry } = await import('./readConfirmationRegistry')
     const { evaluateToolCallGate } = await import('./toolCallGate')
     const { DEFAULT_POLICY_RULES } = await import('../../src/shared/policy/defaultRules')
     const { resolvePolicyRules } = await import('../../src/shared/policy/policyPackages')
@@ -43,15 +42,15 @@ describe('IM standard re-review blockers', () => {
     const work = path.join(root, 'work'), outside = path.join(root, 'outside')
     await fs.mkdir(work); await fs.mkdir(outside)
     const file = path.join(outside, 'a.txt'); await fs.writeFile(file, 'ok')
-    const input = { path: file }, registry = new ReadConfirmationRegistry(), runtime: Record<string, any> = {}
-    const args: any = { workDir: work, userDataDir: path.join(root, 'ud'), sessionId: 's', requestId: 'r', toolUseId: 't', lane: 'desktop', lanePackage: 'strict', toolName: 'read_file', toolInput: input, toolsConfig: DEFAULT_TOOLS_CONFIG, audit: { record() {} }, readConfirmationRegistry: registry, effectiveRules: resolvePolicyRules({ lane: 'desktop', packages: { desktop: 'strict' }, rules: DEFAULT_POLICY_RULES }), decisionCache: { lookup: () => null, record() {}, clear: () => 0, clearAllSession: () => 0, expireDormant: () => 0 }, shellPrecheck: { touchTrustedCommand() {} } }
-    const handoff = createAgentSdkStructuralPermitHandoff({ readConfirmationRegistry: registry, updateExecutionContext: (_call: any, update: any) => update(runtime) })
+    const input = { path: file }, runtime: Record<string, any> = {}
+    const args: any = { workDir: work, userDataDir: path.join(root, 'ud'), sessionId: 's', requestId: 'r', toolUseId: 't', lane: 'desktop', lanePackage: 'strict', toolName: 'read_file', toolInput: input, toolsConfig: DEFAULT_TOOLS_CONFIG, audit: { record() {} }, effectiveRules: resolvePolicyRules({ lane: 'desktop', packages: { desktop: 'strict' }, rules: DEFAULT_POLICY_RULES }), decisionCache: { lookup: () => null, record() {}, clear: () => 0, clearAllSession: () => 0, expireDormant: () => 0 }, shellPrecheck: { touchTrustedCommand() {} } }
+    const handoff = createAgentSdkStructuralPermitHandoff({ updateExecutionContext: (_call: any, update: any) => update(runtime) })
     const policy = createAgentSdkSafetyPolicy({ resolveGateArgs: async () => args, ...handoff, evaluateGate: evaluateToolCallGate as any })
     const binding: any = { requestId: 'r', turnId: 'turn', invocationId: 'inv', toolCallId: 't', capabilityId: 'read_file', inputSnapshotHash: createHash('sha256').update(JSON.stringify(input)).digest('hex'), planDigest: 'plan', factsDigest: 'facts', authorizationVersion: 'a', phase: 'initial-compat', capability: { state: 'known-authorized', id: 'read_file' } }
     try {
       expect(await policy.evaluate(binding)).toMatchObject({ kind: 'ask', answerer: 'user' })
       markAgentSdkSafetyDecisionConfirmed(policy, binding, 'user')
-      expect(runtime.readExecutionPermit).toBeDefined()
+      expect(runtime.approvedPathScope).toBeDefined()
       expect(await policy.evaluate({ ...binding, phase: 'recheck' })).toMatchObject({ kind: 'allow' })
     } finally { await fs.rm(root, { recursive: true, force: true }) }
   })

@@ -1,9 +1,0 @@
-{
-  "id": "a25-ctypes-cdll",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A5",
-    "B4"
-  ],
-  "coverage": "complete"
-}

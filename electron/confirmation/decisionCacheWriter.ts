@@ -10,7 +10,7 @@ import type {
 import { getDbConnection, type AppDatabase } from '../database'
 import { AuditedDecisionCache } from './auditedDecisionCache'
 import { SqliteDecisionCache, canonicalKeyJson } from './sqliteDecisionCache'
-import type { AuditSink } from './channels'
+import type { AuditSink } from './audit'
 import { ConfirmationAuthorizationRegistry, type MemoryWritePermit, type MemoryWritePermitSubject } from './confirmationAuthorizationRegistry'
 
 /** execute 类（shell 命令）记忆 TTL：90 天（§5.3 TTL 按风险分级）。 */

@@ -13,6 +13,8 @@
  * 判据：环境/运行时问题或 Agent 明确无法判定 → 转人工；产品契约 / 结构性拒绝 → 保持 deny；批准/拒绝等有效裁决 → 不回退。
  */
 import type { ConfirmOutcome, ConfirmOutcomeCause, ExecutionLane } from '../../src/shared/confirmation/types'
+import { createHostTranslator } from '../i18n/hostTranslate'
+import type { AppLocale } from '../../src/shared/locale'
 
 /**
  * §4 矩阵可回退格（R5 加第三格）：unavailable / timeout = 环境 / 运行时失败；
@@ -51,4 +53,23 @@ export function shouldFallbackToUser(input: FallbackDecisionInput): boolean {
   if (input.chatAborted) return false
   if (input.sharedApprovalRecoveryFailed) return false
   return true
+}
+
+const REASON_KEYS: Record<FallbackEligibleCause, string> = {
+  unavailable: 'notification.approvalFallbackReasonUnavailable',
+  timeout: 'notification.approvalFallbackReasonTimeout',
+  'agent-undetermined': 'notification.approvalFallbackReasonUndetermined'
+}
+
+const translators = new Map<AppLocale, ReturnType<typeof createHostTranslator>>()
+
+/** 解析回退原因短文案；资源不可达时 hostTranslate 退化为键名（fail-visible），不抛错。 */
+export function approvalFallbackReasonFor(cause: FallbackEligibleCause, locale?: AppLocale): string {
+  const resolved = locale ?? 'zh-CN'
+  let translate = translators.get(resolved)
+  if (!translate) {
+    translate = createHostTranslator({ locale: resolved })
+    translators.set(resolved, translate)
+  }
+  return translate({ key: REASON_KEYS[cause] })
 }

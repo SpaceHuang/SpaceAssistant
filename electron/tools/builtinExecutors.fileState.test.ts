@@ -6,11 +6,8 @@ import { FileStateCache } from '../fileStateCache'
 import { DEFAULT_TOOLS_CONFIG } from '../../src/shared/domainTypes'
 import type { ToolExecutionContext } from './types'
 import { editFileExecutor, readFileExecutor, writeFileExecutor } from './builtinExecutors'
-import { attachTestReadPermit } from './readPermitTestUtils'
-import { probeWritePathFact } from '../confirmation/extractors/writePathFacts'
-import { buildWriteExecutionPermit } from '../confirmation/writeExecutionPermit'
-import * as readPathFacts from '../confirmation/extractors/readPathFacts'
-import * as directoryHandleWriterModule from '../confirmation/directoryHandleWriter'
+import { probeWritePathFact } from '../pathSecurity'
+import * as readPathFacts from '../pathSecurity'
 import * as safeAtomicWriteModule from '../safeAtomicWrite'
 
 function makeCtx(workDir: string, cache: FileStateCache): ToolExecutionContext {
@@ -27,9 +24,7 @@ function makeCtx(workDir: string, cache: FileStateCache): ToolExecutionContext {
   }
 }
 
-async function executePermittedRead(input: Record<string, unknown>, ctx: ToolExecutionContext) {
-  await attachTestReadPermit('read_file', input, ctx)
-  return readFileExecutor.execute(input, ctx)
+async function executePermittedRead(input: Record<string, unknown>, ctx: ToolExecutionContext) {  return readFileExecutor.execute(input, ctx)
 }
 
 describe('read_file 重复读取提示（P1-5，agent-context-token-cost-optimization-plan §5.5）', () => {
@@ -280,9 +275,9 @@ describe('edit/write fileStateCache', () => {
     expect(write.error).toMatch(/请勿使用 filePath 或 file_path/)
   })
 
-  it('write_file 不把原子 worker 的取消/失联结果降级成普通失败', async () => {
-    const worker = vi.spyOn(directoryHandleWriterModule, 'writeFileAtomicallyBoundToDirectory')
-      .mockResolvedValue({ ok: false, caseId: 'write-directory-cancelled' })
+  it('write_file 不把原子写入的取消/失联结果降级成普通失败', async () => {
+    const worker = vi.spyOn(safeAtomicWriteModule, 'safeAtomicWrite')
+      .mockRejectedValue(new safeAtomicWriteModule.SafeAtomicWriteUncertainError('write-directory-cancelled'))
     try {
       await expect(writeFileExecutor.execute({ path: 'uncertain.txt', content: 'value' }, makeCtx(tmpDir, cache)))
         .rejects.toMatchObject({ name: 'SafeAtomicWriteUncertainError' })
@@ -302,7 +297,7 @@ describe('edit/write fileStateCache', () => {
     const fact = await probeWritePathFact({ rawPath: target, workDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
     const ctx = makeCtx(workDir, cache)
     ctx.lane = 'desktop'
-    ctx.writeExecutionPermit = buildWriteExecutionPermit({ requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'write_file', input, target: fact, decisionRuleId: 'confirmed-write', approval: 'confirmed' })
+    ctx.approvedPathScope = { ...fact, decisionRuleId: 'confirmed-write', approval: 'confirmed', lane: 'desktop' }
     const result = await writeFileExecutor.execute(input, ctx)
     expect(result.success).toBe(true)
     expect(await fs.readFile(target, 'utf8')).toBe('approved')
@@ -328,7 +323,7 @@ describe('edit/write fileStateCache', () => {
       const stat = await fs.stat(target)
       cache.set(target, { path: target, content: 'original', mtime: stat.mtimeMs, size: stat.size, readAt: Date.now(), isPartial: false })
     }
-    ctx.writeExecutionPermit = buildWriteExecutionPermit({ requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'write_file', input, target: fact, decisionRuleId: 'confirmed-write', approval: 'confirmed' })
+    ctx.approvedPathScope = { ...fact, decisionRuleId: 'confirmed-write', approval: 'confirmed', lane }
 
     const result = await writeFileExecutor.execute(input, ctx)
 
@@ -345,7 +340,7 @@ describe('edit/write fileStateCache', () => {
     const fact = await probeWritePathFact({ rawPath: target, workDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
     const ctx = makeCtx(workDir, cache)
     ctx.lane = lane
-    ctx.writeExecutionPermit = buildWriteExecutionPermit({ requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'write_file', input, target: fact, decisionRuleId: 'im-write-ask', approval: 'confirmed' })
+    ctx.approvedPathScope = { ...fact, decisionRuleId: 'im-write-ask', approval: 'confirmed', lane }
 
     const result = await writeFileExecutor.execute(input, ctx)
 
@@ -359,7 +354,7 @@ describe('edit/write fileStateCache', () => {
     const fact = await probeWritePathFact({ rawPath: input.path, workDir: tmpDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
     const ctx = makeCtx(tmpDir, cache)
     ctx.lane = 'desktop'
-    ctx.writeExecutionPermit = buildWriteExecutionPermit({ requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'write_file', input, target: fact, decisionRuleId: 'workdir-write-allow', approval: 'auto-allow' })
+    ctx.approvedPathScope = { ...fact, decisionRuleId: 'workdir-write-allow', approval: 'auto-allow', lane: 'desktop' }
     const classify = vi.spyOn(readPathFacts, 'classifyReadPathZone')
 
     const result = await writeFileExecutor.execute(input, ctx)
@@ -374,11 +369,13 @@ describe('edit/write fileStateCache', () => {
     await fs.mkdir(outsideDir)
     const target = path.join(outsideDir, 'approved.txt')
     await fs.writeFile(target, 'approved snapshot')
+    const stat = await fs.stat(target)
+    cache.set(target, { path: target, content: 'approved snapshot', mtime: stat.mtimeMs, size: stat.size, readAt: Date.now(), isPartial: false })
     const input = { path: target, content: 'replacement' }
     const fact = await probeWritePathFact({ rawPath: target, workDir: tmpDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
     const ctx = makeCtx(tmpDir, cache)
     ctx.lane = 'desktop'
-    ctx.writeExecutionPermit = buildWriteExecutionPermit({ requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'write_file', input, target: fact, decisionRuleId: 'confirmed-write', approval: 'confirmed' })
+    ctx.approvedPathScope = { ...fact, decisionRuleId: 'confirmed-write', approval: 'confirmed', lane: 'desktop' }
     await fs.writeFile(target, 'changed after approval')
     const result = await writeFileExecutor.execute(input, ctx)
     expect(result.success).toBe(false)
@@ -394,19 +391,17 @@ describe('edit/write fileStateCache', () => {
     cache.set(target, { path: target, content: 'approved old text', mtime: stat.mtimeMs, size: stat.size, readAt: Date.now(), isPartial: false })
     const input = { path: rel, old_string: 'old', new_string: 'new' }
     const fact = await probeWritePathFact({ rawPath: rel, workDir: tmpDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
-    const makePermit = (decisionRuleId: string) => buildWriteExecutionPermit({
-      requestId: 'req-test', toolUseId: 'tool-test', toolName: 'edit_file', input, target: fact, decisionRuleId, approval: 'confirmed'
-    })
+    const makePermit = (decisionRuleId: string) => ({ ...fact, decisionRuleId, approval: 'confirmed' as const, lane: 'desktop' as const })
     const ctx = makeCtx(tmpDir, cache)
     ctx.lane = 'desktop'
-    ctx.writeExecutionPermit = makePermit('approved-rule-v1')
+    ctx.approvedPathScope = makePermit('approved-rule-v1')
     const originalGet = cache.get.bind(cache)
     let replaced = false
     const get = vi.spyOn(cache, 'get').mockImplementation((key) => {
       const snapshot = originalGet(key)
       if (!replaced) {
         replaced = true
-        ctx.writeExecutionPermit = makePermit('replacement-rule-v2')
+        ctx.approvedPathScope = makePermit('replacement-rule-v2')
       }
       return snapshot
     })
@@ -415,7 +410,7 @@ describe('edit/write fileStateCache', () => {
     try {
       const result = await editFileExecutor.execute(input, ctx)
       expect(result.success).toBe(false)
-      expect(result.diagnostic?.caseId).toBe('write-permit-changed-during-execution')
+      expect(result.diagnostic?.caseId).toBe('write-scope-changed-during-execution')
       expect(atomicWrite).not.toHaveBeenCalled()
       expect(await fs.readFile(target, 'utf8')).toBe('approved old text')
     } finally {
@@ -432,19 +427,17 @@ describe('edit/write fileStateCache', () => {
     cache.set(target, { path: target, content: 'approved old text', mtime: stat.mtimeMs, size: stat.size, readAt: Date.now(), isPartial: false })
     const input = { path: rel, content: 'new text' }
     const fact = await probeWritePathFact({ rawPath: rel, workDir: tmpDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
-    const makePermit = (decisionRuleId: string) => buildWriteExecutionPermit({
-      requestId: 'req-test', toolUseId: 'tool-test', toolName: 'write_file', input, target: fact, decisionRuleId, approval: 'confirmed'
-    })
+    const makePermit = (decisionRuleId: string) => ({ ...fact, decisionRuleId, approval: 'confirmed' as const, lane: 'desktop' as const })
     const ctx = makeCtx(tmpDir, cache)
     ctx.lane = 'desktop'
-    ctx.writeExecutionPermit = makePermit('approved-rule-v1')
+    ctx.approvedPathScope = makePermit('approved-rule-v1')
     const originalGet = cache.get.bind(cache)
     let replaced = false
     const get = vi.spyOn(cache, 'get').mockImplementation((key) => {
       const snapshot = originalGet(key)
       if (!replaced) {
         replaced = true
-        ctx.writeExecutionPermit = makePermit('replacement-rule-v2')
+        ctx.approvedPathScope = makePermit('replacement-rule-v2')
       }
       return snapshot
     })
@@ -453,7 +446,7 @@ describe('edit/write fileStateCache', () => {
     try {
       const result = await writeFileExecutor.execute(input, ctx)
       expect(result.success).toBe(false)
-      expect(result.diagnostic?.caseId).toBe('write-permit-changed-during-execution')
+      expect(result.diagnostic?.caseId).toBe('write-scope-changed-during-execution')
       expect(atomicWrite).not.toHaveBeenCalled()
       expect(await fs.readFile(target, 'utf8')).toBe('approved old text')
     } finally {
@@ -468,7 +461,7 @@ describe('edit/write fileStateCache', () => {
     const fact = await probeWritePathFact({ rawPath: input.path, workDir: tmpDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
     const ctx = makeCtx(tmpDir, cache)
     ctx.lane = 'desktop'
-    ctx.writeExecutionPermit = buildWriteExecutionPermit({ requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'write_file', input, target: fact, decisionRuleId: 'workdir-write-allow', approval: 'auto-allow' })
+    ctx.approvedPathScope = { ...fact, decisionRuleId: 'workdir-write-allow', approval: 'auto-allow', lane: 'desktop' }
     const actualAtomicWrite = safeAtomicWriteModule.safeAtomicWrite
     const commit = vi.spyOn(safeAtomicWriteModule, 'safeAtomicWrite').mockImplementation(async (options) => {
       await fs.writeFile(target, 'external writer won')
@@ -492,16 +485,16 @@ describe('edit/write fileStateCache', () => {
     const fact = await probeWritePathFact({ rawPath: input.path, workDir: tmpDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
     const ctx = makeCtx(tmpDir, cache)
     ctx.lane = 'desktop'
-    ctx.writeExecutionPermit = buildWriteExecutionPermit({ requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'write_file', input, target: fact, decisionRuleId: 'workdir-write-allow', approval: 'auto-allow' })
-    const actualWriteWorker = directoryHandleWriterModule.writeFileAtomicallyBoundToDirectory
+    ctx.approvedPathScope = { ...fact, decisionRuleId: 'workdir-write-allow', approval: 'auto-allow', lane: 'desktop' }
+    const actualSafeAtomicWrite = safeAtomicWriteModule.safeAtomicWrite
     let swapped = false
-    const writeWorker = vi.spyOn(directoryHandleWriterModule, 'writeFileAtomicallyBoundToDirectory').mockImplementation(async (options) => {
+    const writeWorker = vi.spyOn(safeAtomicWriteModule, 'safeAtomicWrite').mockImplementation(async (options) => {
       if (!swapped) {
         swapped = true
         await fs.rename(nested, path.join(tmpDir, 'race-parent-held'))
         await fs.symlink(outside, nested, 'dir')
       }
-      return actualWriteWorker(options)
+      return actualSafeAtomicWrite(options)
     })
 
     try {
@@ -528,7 +521,7 @@ describe('edit/write fileStateCache', () => {
     const fact = await probeWritePathFact({ rawPath: target, workDir: tmpDir, userDataDir: path.join(tmpDir, '.userdata'), homeDir: os.homedir(), customSensitivePrefixes: [] })
     const ctx = makeCtx(tmpDir, cache)
     ctx.lane = 'desktop'
-    ctx.writeExecutionPermit = buildWriteExecutionPermit({ requestId: ctx.requestId, toolUseId: ctx.toolUseId, toolName: 'write_file', input, target: fact, decisionRuleId: 'confirmed-write', approval: 'confirmed' })
+    ctx.approvedPathScope = { ...fact, decisionRuleId: 'confirmed-write', approval: 'confirmed', lane: 'desktop' }
     const actualAtomicWrite = safeAtomicWriteModule.safeAtomicWrite
     const commit = vi.spyOn(safeAtomicWriteModule, 'safeAtomicWrite').mockImplementation(async (options) => {
       await fs.writeFile(target, 'external writer won')

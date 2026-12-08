@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import type { WritePathFact } from './extractors/writePathFacts'
+import type { WritePathFact } from '../pathSecurity'
 
 export const REVIEW_SCOPE_SCRIPT_EXTENSIONS = Object.freeze([
   '.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.bat', '.cmd', '.rb', '.pl', '.php'

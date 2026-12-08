@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import type { ApprovalReviewMaterials } from '../../src/shared/confirmation/types'
-import type { WritePathFact } from './extractors/writePathFacts'
+import type { WritePathFact } from '../pathSecurity'
 
 export const REVIEW_MATERIAL_MAX_BYTES = 20_000
 

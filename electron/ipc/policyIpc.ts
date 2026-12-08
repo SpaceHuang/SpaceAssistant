@@ -42,15 +42,21 @@ export function policyDomainForLane(lane: unknown): 'desktop' | 'im' {
   return DOMAIN_BY_LANE[lane as PolicyLane]
 }
 
-function publishImPolicyChange(): void {
+export interface RegisterPolicyIpcOptions {
+  readonly onPolicyChanged?: (lane: 'wechat' | 'feishu') => void | Promise<void>
+}
+
+function publishImPolicyChange(options?: RegisterPolicyIpcOptions): void {
   const runtime = getDefaultAgentRuntime()
   runtime.policyAuthorizationChanges.publish('wechat')
   runtime.policyAuthorizationChanges.publish('feishu')
   deferredPolicyChangeRegistry.publish('wechat')
   deferredPolicyChangeRegistry.publish('feishu')
+  void Promise.resolve(options?.onPolicyChanged?.('wechat')).catch(() => undefined)
+  void Promise.resolve(options?.onPolicyChanged?.('feishu')).catch(() => undefined)
 }
 
-export function registerPolicyIpc(ipcMain: IpcMain, db: AppDatabase): void {
+export function registerPolicyIpc(ipcMain: IpcMain, db: AppDatabase, options?: RegisterPolicyIpcOptions): void {
   const policyStore = createImPolicyDatabaseAdapter(db)
   ipcMain.handle('policy:read-for-lane', async (_event, payload: unknown) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('POLICY_READ_PAYLOAD_INVALID')
@@ -85,7 +91,7 @@ export function registerPolicyIpc(ipcMain: IpcMain, db: AppDatabase): void {
         updatedAt: Date.now(),
         eventId: `policy-ipc:${randomUUID()}`
       })
-      if (switched.status === 'committed') publishImPolicyChange()
+      if (switched.status === 'committed') publishImPolicyChange(options)
       return switched
     }
     const snapshot = structuredClone(current.snapshot)
@@ -149,7 +155,7 @@ export function registerPolicyIpc(ipcMain: IpcMain, db: AppDatabase): void {
       eventId: `policy-ipc:${randomUUID()}`,
       eventKind: 'policy-snapshot-updated',
       auditMetadata,
-      onCommitted: () => publishImPolicyChange()
+      onCommitted: () => publishImPolicyChange(options)
     })
     return result
   })

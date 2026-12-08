@@ -1,5 +1,7 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
+import fsSync from 'node:fs'
+import os from 'node:os'
 import path from 'path'
 import { registerAppIpcHandlers } from './appIpc'
 import type { AppIpcContext } from './appIpc'
@@ -58,7 +60,8 @@ const database = {
   hasActiveTurn: vi.fn(() => false)
 }
 
-const WORK_DIR = path.resolve('/fake/workdir')
+const WORK_DIR = fsSync.realpathSync(fsSync.mkdtempSync(path.join(os.tmpdir(), 'spaceassistant-appipc-workdir-')))
+afterAll(() => fsSync.rmSync(WORK_DIR, { recursive: true, force: true }))
 const mockReadTurnByRequest = vi.fn()
 
 const mockFs = vi.hoisted(() => ({
@@ -70,7 +73,7 @@ const mockFs = vi.hoisted(() => ({
   link: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   stat: vi.fn<() => Promise<import('fs').Stats>>().mockResolvedValue({ isDirectory: () => true } as unknown as import('fs').Stats),
   lstat: vi.fn(async (target: string) => {
-    if (/[/\\]fake[/\\]workdir$/.test(target)) return { isDirectory: () => true, isSymbolicLink: () => false } as unknown as import('fs').Stats
+    if (target === WORK_DIR || /[/\\]fake[/\\]workdir$/.test(target)) return { isDirectory: () => true, isSymbolicLink: () => false } as unknown as import('fs').Stats
     if (/(?:old\.txt|src[/\\]file\.txt|\.sa-move-recovery-[^/\\]+)$/.test(target)) {
       return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, nlink: 1, dev: 1, ino: 1 } as unknown as import('fs').Stats
     }

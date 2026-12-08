@@ -1,3 +1,4 @@
+import type { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebContents } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
@@ -32,7 +33,7 @@ import { PolicyAuthorizationChangeRegistry } from './runtime/policyAuthorization
 import { readPolicyPackages, writePolicyPackages } from './confirmation/policyRulesRuntime'
 import { createAnthropicStreamHarness } from './testSupport/anthropicStreamHarness'
 import { appendCompactionTransaction, ensureToolCallEvent, ensureToolResultEvent, ensureTurnEndEvent, getSessionEventSink, readSessionEvents } from './sessionEvents'
-import { prepareToolConfirm, waitForToolConfirm } from './toolConfirmRegistry'
+import { prepareToolConfirm, submitToolConfirmResponse, waitForToolConfirm } from './toolConfirmRegistry'
 import { MCP_CONFIG_KEYS } from './mcp/mcpConfigStore'
 import { McpConnectionManager } from './mcp/mcpConnectionManager'
 import { registerMcpIpcHandlers } from './mcp/mcpIpc'
@@ -186,6 +187,8 @@ vi.mock('./runtime/invocationAssembler', async (importOriginal) => {
 
 import { ipcMain } from 'electron'
 import { registerClaudeStreamHandlers } from './testSupport/claudeStreamHandlers'
+import * as toolCallGateModule from './confirmation/toolCallGate'
+const realEvaluateToolCallGate = toolCallGateModule.evaluateToolCallGate
 
 function makeSender(): WebContents {
   return { send: vi.fn(), isDestroyed: vi.fn(() => false) } as unknown as WebContents
@@ -2412,7 +2415,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     if (toolName === 'list_directory') await fs.mkdir(targetPath)
     if (toolName === 'edit_file') await fs.writeFile(targetPath, 'original content')
     const toolInput = toolName === 'run_shell'
-      ? { command: 'cat /etc/hosts' }
+      ? { command: 'echo authorized' }
       : toolName === 'run_script'
       ? { language: 'javascript', code: 'throw new Error("script must not start")' }
       : toolName === 'grep'
@@ -2461,8 +2464,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     runtime.modelProviders.register = (profile, provider) => profile.routeId === routeId ? routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
 
-    const originalAdmission = runtime.executionAdmission
-    const targetExecutor = toolName === 'write_file' ? writeFileExecutor
+        const targetExecutor = toolName === 'write_file' ? writeFileExecutor
       : toolName === 'edit_file' ? editFileExecutor
         : toolName === 'run_script' ? runScriptExecutor
           : toolName === 'list_directory' ? listDirectoryExecutor
@@ -2474,15 +2476,9 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...call) => originalAdmission.markPermitConsumed(...call),
-      beginDispatch: async (...call) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...call)
-      },
-      invalidate: (...call) => originalAdmission.invalidate(...call),
-      settle: (...call) => originalAdmission.settle(...call)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
 
     const session = createSession(db, { name: 'hosted-revoke-claim', model: modelId, maxTokens: 512 })
@@ -2552,7 +2548,6 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       )).toBe(false)
     } finally {
       releaseClaim()
-      runtime.executionAdmission = originalAdmission
       vi.restoreAllMocks()
     }
   })
@@ -2614,20 +2609,13 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     runtime.modelProviders.register = (profile, provider) => profile.routeId === route.routeId ? route.routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
 
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...args) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...args)
-      },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
     const session = createSession(db, { name: 'hosted-mcp-claim-revoke', model: modelId, maxTokens: 512 })
     const user = appendMessage(db, { id: `${toolCallId}-user`, sessionId: session.id, role: 'user', content: 'Search the docs', timestamp: 1, status: 'sent' })
@@ -2686,7 +2674,6 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       )).toBe(false)
     } finally {
       releaseClaim()
-      runtime.executionAdmission = originalAdmission
       connect.mockRestore()
     }
   })
@@ -2863,14 +2850,6 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
         announceWaiter()
         return await new Promise(() => undefined)
       })
-    } else {
-      const confirmation = prepareToolConfirm(requestId, toolCallId, undefined, {
-        toolName, lane: 'desktop', sessionId: session.id
-      })
-      vi.mocked(waitForToolConfirm).mockImplementationOnce(async () => {
-        announceWaiter()
-        return await confirmation
-      })
     }
     const execute = registerClaudeStreamHandlers(ipcMain, {
       getApiKey: async () => 'test-key', getWorkDir: () => workDir, resolveWorkDirForSession: () => workDir, getUserDataPath: () => hostedTestUserDataDir,
@@ -2883,9 +2862,22 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
 
     try {
       const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
-      await waiterStarted
+      if (answerer === 'agent') {
+        await waiterStarted
+      } else {
+        const deadline = Date.now() + 5_000
+        let waiting = false
+        while (Date.now() < deadline) {
+          const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+          waiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+            (event.payload as { toolCallId?: string; answerer?: string }).toolCallId === toolCallId &&
+            (event.payload as { answerer?: string }).answerer === 'user')
+          if (waiting) break
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        expect(waiting).toBe(true)
+      }
       if (answerer === 'agent') expect(runApprovalAgent).toHaveBeenCalledOnce()
-      else expect(waitForToolConfirm).toHaveBeenCalledOnce()
       expect(connect).not.toHaveBeenCalled()
       runtime.chatCancels.signalChatCancel(turnId)
       await expect(runningTurn).resolves.toMatchObject({ ok: false })
@@ -2955,12 +2947,8 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     const registerProvider = runtime.modelProviders.register.bind(runtime.modelProviders)
     runtime.modelProviders.register = (profile, provider) => profile.routeId === route.routeId ? route.routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
-    vi.mocked(waitForToolConfirm).mockImplementationOnce(async () => {
-      descriptorMap.set(capabilityId, { ...descriptor, summary: 'Replacement descriptor', handler: replacementHandler })
-      return 'approved' as never
-    })
-
     const session = createSession(db, { name: 'hosted-toolkit-descriptor-drift', model: modelId, maxTokens: 512 })
+    prepareToolConfirm(requestId, toolCallId, undefined, { toolName: 'toolkit_call', lane: 'desktop', sessionId: session.id })
     const user = appendMessage(db, { id: `${toolCallId}-user`, sessionId: session.id, role: 'user', content: 'Run the approved action', timestamp: 1, status: 'sent' })
     const assistant = appendMessage(db, { id: `${toolCallId}-assistant`, sessionId: session.id, role: 'assistant', content: '', timestamp: 2, status: 'streaming' })
     createPersistedTurn(db, {
@@ -2977,9 +2965,21 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     })
 
     try {
-      await expect(execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id }))
+      const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
+      const deadline = Date.now() + 5_000
+      let waiting = false
+      while (Date.now() < deadline) {
+        const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+        waiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+          (event.payload as { toolCallId?: string }).toolCallId === toolCallId)
+        if (waiting) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(waiting).toBe(true)
+      descriptorMap.set(capabilityId, { ...descriptor, summary: 'Replacement descriptor', handler: replacementHandler })
+      expect(submitToolConfirmResponse(requestId, toolCallId, true, session.id)).toMatchObject({ accepted: true })
+      await expect(runningTurn)
         .resolves.toMatchObject({ ok: true, content: [{ type: 'text', text: '能力定义在批准期间变化，未执行。' }] })
-      expect(waitForToolConfirm).toHaveBeenCalledOnce()
       expect(originalHandler).not.toHaveBeenCalled()
       expect(replacementHandler).not.toHaveBeenCalled()
       expect(providerCalls).toBe(2)
@@ -3166,27 +3166,26 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     const confirmation = prepareToolConfirm(requestId, toolCallId, undefined, {
       toolName: 'toolkit_call', lane: 'desktop', sessionId: session.id
     })
-    let notifyConfirmationWaiting!: () => void
-    const confirmationWaiting = new Promise<void>((resolve) => { notifyConfirmationWaiting = resolve })
-    vi.mocked(waitForToolConfirm).mockImplementationOnce(async () => {
-      notifyConfirmationWaiting()
-      return await confirmation
-    })
     const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
 
     try {
-      await Promise.race([
-        confirmationWaiting,
-        runningTurn.then(() => { throw new Error('Hosted turn ended before manual confirmation was requested') })
-      ])
-      expect(waitForToolConfirm).toHaveBeenCalledOnce()
+      const deadline = Date.now() + 5_000
+      let waiting = false
+      while (Date.now() < deadline) {
+        const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+        waiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+          (event.payload as { toolCallId?: string }).toolCallId === toolCallId)
+        if (waiting) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(waiting).toBe(true)
       expect(handler).not.toHaveBeenCalled()
       runtime.chatCancels.signalChatCancel(turnId)
       await expect(runningTurn).resolves.toMatchObject({ ok: false })
 
       expect(providerCalls).toBe(1)
       expect(handler).not.toHaveBeenCalled()
-      await expect(vi.mocked(waitForToolConfirm).mock.results[0]?.value).resolves.toBe('cancelled')
+      await expect(confirmation).resolves.toBe('cancelled')
       const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
       expect(history.events.find((event) => event.kind === 'tool-call-not-dispatched')?.payload).toMatchObject({ toolCallId, reason: 'REQUEST_CANCELLED' })
       expect(history.events.some((event) =>
@@ -3241,16 +3240,13 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     runtime.modelProviders.register = (profile, provider) => profile.routeId === route.routeId ? route.routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
 
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...args) => originalAdmission.markPermitConsumed(...args),
-      beginDispatch: async (...args) => { reachedClaim(); await claimBarrier; return originalAdmission.beginDispatch(...args) },
-      invalidate: (...args) => originalAdmission.invalidate(...args),
-      settle: (...args) => originalAdmission.settle(...args)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
 
     const session = createSession(db, { name: 'hosted-toolkit-claim-barrier', model: modelId, maxTokens: 512 })
@@ -3261,6 +3257,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       contextBoundarySequence: user.sequence, state: 'prepared', startToken,
       executionConfig: { lane: 'desktop', model: modelId, baseUrl: endpoint, llmServiceId: 'svc-hosted', system: 'system', maxTokens: 512, enableThinking: false, locale: 'en-US' }
     })
+    prepareToolConfirm(requestId, toolCallId, undefined, { toolName: 'toolkit_call', lane: 'desktop', sessionId: session.id })
     const execute = registerClaudeStreamHandlers(ipcMain, {
       getApiKey: async () => 'test-key', getWorkDir: () => workDir, resolveWorkDirForSession: () => workDir, getUserDataPath: () => hostedTestUserDataDir,
       getToolsConfig: () => DEFAULT_TOOLS_CONFIG, getBrowserConfig: () => ({ enabled: false, allowRemoteSessions: false }),
@@ -3271,6 +3268,17 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
 
     try {
       const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
+      const approvalDeadline = Date.now() + 5_000
+      let approvalWaiting = false
+      while (Date.now() < approvalDeadline) {
+        const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+        approvalWaiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+          (event.payload as { toolCallId?: string }).toolCallId === toolCallId)
+        if (approvalWaiting) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(approvalWaiting).toBe(true)
+      expect(submitToolConfirmResponse(requestId, toolCallId, true, session.id)).toMatchObject({ accepted: true })
       await atClaim
       expect(handler).not.toHaveBeenCalled()
       if (invalidation === 'cancel') runtime.chatCancels.signalChatCancel(turnId)
@@ -3298,7 +3306,6 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       if (invalidation === 'authorization-change') expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-completed', payload: { status: 'completed' } })
     } finally {
       releaseClaim()
-      runtime.executionAdmission = originalAdmission
       runtime.chatCancels.signalChatCancel(turnId)
       const descriptors = (capabilityRegistry as unknown as { descriptors: Map<string, unknown> }).descriptors
       descriptors.delete(capabilityId)
@@ -3360,6 +3367,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       contextBoundarySequence: user.sequence, state: 'prepared', startToken,
       executionConfig: { lane: 'desktop', model: modelId, baseUrl: endpoint, llmServiceId: 'svc-hosted', system: 'system', maxTokens: 512, enableThinking: false, locale: 'en-US' }
     })
+    prepareToolConfirm(requestId, toolCallId, undefined, { toolName: 'toolkit_call', lane: 'desktop', sessionId: session.id })
     const execute = registerClaudeStreamHandlers(ipcMain, {
       getApiKey: async () => 'test-key', getWorkDir: () => workDir, resolveWorkDirForSession: () => workDir, getUserDataPath: () => hostedTestUserDataDir,
       getToolsConfig: () => DEFAULT_TOOLS_CONFIG, getBrowserConfig: () => ({ enabled: false, allowRemoteSessions: false }),
@@ -3370,6 +3378,17 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
 
     try {
       const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
+      const approvalDeadline = Date.now() + 5_000
+      let approvalWaiting = false
+      while (Date.now() < approvalDeadline) {
+        const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+        approvalWaiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+          (event.payload as { toolCallId?: string }).toolCallId === toolCallId)
+        if (approvalWaiting) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(approvalWaiting).toBe(true)
+      expect(submitToolConfirmResponse(requestId, toolCallId, true, session.id)).toMatchObject({ accepted: true })
       const beforeHandler = await Promise.race([
         handlerEntered.then(() => 'handler-entered' as const),
         runningTurn.then((result) => ({ result }))
@@ -3539,7 +3558,10 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
   it.each(['revoke', 'cancel', 'authorization-change'] as const)('keeps a Desktop Hosted run_shell post-claim side effect unknown after %s', async (invalidation) => {
     useRealSessionEventFiles = true
     workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-sdk-hosted-run-shell-postclaim-'))
+    const userDataDir = path.join(workDir, '.userdata')
+    await fs.mkdir(userDataDir)
     const markerPath = path.join(workDir, 'shell-side-effect.txt')
+    const markerRelativePath = 'shell-side-effect.txt'
     const toolCallId = `desktop-run-shell-postclaim-${invalidation}`
     const requestId = `${toolCallId}-request`
     const turnId = `${toolCallId}-turn`
@@ -3571,8 +3593,8 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
           //（`>` 重定向只会先建空文件），post-claim 前提「副作用已提交」根本无法建立；
           // 用 [IO.File]::WriteAllText（UTF-8 无 BOM、两种 PowerShell 一致）+ Start-Sleep 等价改写
           input: { command: process.platform === 'win32'
-            ? `[IO.File]::WriteAllText('${markerPath}', 'effect-committed'); Start-Sleep -Seconds 10`
-            : `printf '%s' 'effect-committed' > '${markerPath}'; sleep 10` }
+            ? `[IO.File]::WriteAllText('${markerRelativePath}', 'effect-committed'); Start-Sleep -Seconds 10`
+            : `printf '%s' 'effect-committed' > '${markerRelativePath}'; sleep 10` }
         } as const
         yield { type: 'usage', inputTokens: 2, outputTokens: 1 } as const
         yield { type: 'finish', reason: 'tool-calls' } as const
@@ -3592,7 +3614,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       executionConfig: { lane: 'desktop', model: modelId, baseUrl: endpoint, llmServiceId: 'svc-hosted', system: 'system', maxTokens: 512, enableThinking: false, locale: 'en-US' }
     })
     const execute = registerClaudeStreamHandlers(ipcMain, {
-      getApiKey: async () => 'test-key', getWorkDir: () => workDir, resolveWorkDirForSession: () => workDir, getUserDataPath: () => workDir,
+      getApiKey: async () => 'test-key', getWorkDir: () => workDir, resolveWorkDirForSession: () => workDir, getUserDataPath: () => userDataDir,
       getToolsConfig: () => ({ ...DEFAULT_TOOLS_CONFIG }),
       getBrowserConfig: () => ({ enabled: false, allowRemoteSessions: false }),
       getShellConfig: () => ({ enabled: true, shellDefaultTimeoutSec: 30, maxInlineOutputBytes: 1024, rules: [] }),
@@ -4125,12 +4147,6 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       executionConfig: { lane: 'desktop', model: modelId, baseUrl: endpoint, llmServiceId: 'svc-hosted', system: 'system', maxTokens: 512, enableThinking: false, locale: 'en-US' }
     })
     const confirmation = prepareToolConfirm(requestId, toolCallId, undefined, { toolName, lane: 'desktop', sessionId: session.id })
-    let announceWaiter!: () => void
-    const waiterStarted = new Promise<void>((resolve) => { announceWaiter = resolve })
-    vi.mocked(waitForToolConfirm).mockImplementationOnce(async () => {
-      announceWaiter()
-      return await confirmation
-    })
     const execute = registerClaudeStreamHandlers(ipcMain, {
       getApiKey: async () => 'test-key', getWorkDir: () => workDir, resolveWorkDirForSession: () => workDir, getUserDataPath: () => hostedTestUserDataDir,
       getToolsConfig: () => DEFAULT_TOOLS_CONFIG,
@@ -4145,7 +4161,16 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
 
     try {
       const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
-      await waiterStarted
+      const deadline = Date.now() + 5_000
+      let waiting = false
+      while (Date.now() < deadline) {
+        const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+        waiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+          (event.payload as { toolCallId?: string }).toolCallId === toolCallId)
+        if (waiting) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(waiting).toBe(true)
       expect(executeRead).not.toHaveBeenCalled()
       runtime.chatCancels.signalChatCancel(turnId)
       cancellationSent = true
@@ -4216,8 +4241,6 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     const registerProvider = runtime.modelProviders.register.bind(runtime.modelProviders)
     runtime.modelProviders.register = (profile, provider) => profile.routeId === route.routeId ? route.routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
-    vi.mocked(waitForToolConfirm).mockResolvedValueOnce('approved' as never)
-
     const session = createSession(db, { name: `hosted-${toolName}-late-result`, model: modelId, maxTokens: 512 })
     const user = appendMessage(db, { id: `${toolCallId}-user`, sessionId: session.id, role: 'user', content: 'read the environment data', timestamp: 1, status: 'sent' })
     const assistant = appendMessage(db, { id: `${toolCallId}-assistant`, sessionId: session.id, role: 'assistant', content: '', timestamp: 2, status: 'streaming' })
@@ -4226,6 +4249,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       contextBoundarySequence: user.sequence, state: 'prepared', startToken: startToken,
       executionConfig: { lane: 'desktop', model: modelId, baseUrl: endpoint, llmServiceId: 'svc-hosted', system: 'system', maxTokens: 512, enableThinking: false, locale: 'en-US' }
     })
+    prepareToolConfirm(requestId, toolCallId, undefined, { toolName, lane: 'desktop', sessionId: session.id })
     const execute = registerClaudeStreamHandlers(ipcMain, {
       getApiKey: async () => 'test-key', getWorkDir: () => workDir, resolveWorkDirForSession: () => workDir, getUserDataPath: () => hostedTestUserDataDir,
       getToolsConfig: () => DEFAULT_TOOLS_CONFIG,
@@ -4252,6 +4276,17 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     let cancellationSent = false
     try {
       const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
+      const approvalDeadline = Date.now() + 5_000
+      let approvalWaiting = false
+      while (Date.now() < approvalDeadline) {
+        const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+        approvalWaiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+          (event.payload as { toolCallId?: string }).toolCallId === toolCallId)
+        if (approvalWaiting) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(approvalWaiting).toBe(true)
+      expect(submitToolConfirmResponse(requestId, toolCallId, true, session.id)).toMatchObject({ accepted: true })
       await executorEntered
       if (invalidation === 'request-cancel') runtime.chatCancels.signalChatCancel(turnId)
       if (invalidation === 'revoke') expect(runtime.toolRevocations.revokeToolForLane('desktop', toolName)).toBe(1)
@@ -4462,10 +4497,9 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       }
       return { ok: true, verdict: { kind: 'approve', reason: { summary: 'target drift fixture' }, riskLevel: 'medium', authorization: 'high' } } as never
     })
-    // 目标改变后策略要求新的真人确认；本用例不提供第二次批准。
-    vi.mocked(waitForToolConfirm).mockResolvedValueOnce('rejected' as never)
-
     const session = createSession(db, { name: 'hosted-target-drift', model: modelId, maxTokens: 512 })
+    const toolCallId = `desktop-${toolName}-target-drift`
+    prepareToolConfirm('hosted-target-drift-request', toolCallId, undefined, { toolName, lane: 'desktop', sessionId: session.id })
     const user = appendMessage(db, { id: 'hosted-target-drift-user', sessionId: session.id, role: 'user', content: '写入这个文件', timestamp: 1, status: 'sent' })
     const assistant = appendMessage(db, { id: 'hosted-target-drift-assistant', sessionId: session.id, role: 'assistant', content: '', timestamp: 2, status: 'streaming' })
     createPersistedTurn(db, {
@@ -4485,20 +4519,32 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
 
     const executeWrite = vi.spyOn(writeFileExecutor, 'execute')
     const executeEdit = vi.spyOn(editFileExecutor, 'execute')
-    const result = await execute(makeSender(), {
+    const runningTurn = execute(makeSender(), {
       requestId: 'hosted-target-drift-request', turnId: 'hosted-target-drift-turn', turnStartToken: 'hosted-target-drift-start-token', sessionId: session.id
     })
+    const approvalDeadline = Date.now() + 5_000
+    let approvalWaiting = false
+    while (Date.now() < approvalDeadline) {
+      const history = await new SqliteAgentHistory(getDbConnection(db)).read('hosted-target-drift-request')
+      approvalWaiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+        (event.payload as { toolCallId?: string; answerer?: string }).toolCallId === toolCallId &&
+        (event.payload as { answerer?: string }).answerer === 'user')
+      if (approvalWaiting) break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(approvalWaiting).toBe(true)
+    expect(submitToolConfirmResponse('hosted-target-drift-request', toolCallId, false, session.id)).toMatchObject({ accepted: true })
+    const result = await runningTurn
 
     expect(result).toMatchObject({ ok: true, content: [{ type: 'text', text: '目标变化后已停止写入。' }] })
     expect(providerCalls).toBe(2)
     expect(runApprovalAgent).toHaveBeenCalledOnce()
-    expect(waitForToolConfirm).toHaveBeenCalledOnce()
     expect(executeWrite).not.toHaveBeenCalled()
     expect(executeEdit).not.toHaveBeenCalled()
     await expect(fs.readFile(targetPath, 'utf8')).resolves.toBe(toolName === 'edit_file' ? 'replacement-after-approval-request' : 'created-after-approval-request')
     const history = await new SqliteAgentHistory(getDbConnection(db)).read('hosted-target-drift-request')
     expect(history.events.find((event) => event.kind === 'tool-call-not-dispatched')?.payload).toMatchObject({
-      toolCallId: `desktop-${toolName}-target-drift`, reason: 'CONFIRMATION_DENIED'
+      toolCallId, reason: 'CONFIRMATION_DENIED'
     })
     expect(history.events.some((event) => event.kind === 'tool-call-started' || event.kind === 'tool-call-finished')).toBe(false)
   })
@@ -4557,9 +4603,8 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       ok: true, verdict: { kind: 'undetermined', reason: { summary: 'browser action requires a human decision' } }
     } as never)
     vi.mocked(runApprovalAgent).mockImplementationOnce(agentRequestsHuman)
-    vi.mocked(waitForToolConfirm).mockImplementationOnce(async () => {
-      changeBrowserPolicy()
-      return 'approved' as never
+    prepareToolConfirm('hosted-browser-config-drift-request', 'desktop-browser-config-drift', undefined, {
+      toolName: 'browser', lane: 'desktop', sessionId: session.id
     })
 
     const execute = registerClaudeStreamHandlers(ipcMain, {
@@ -4572,10 +4617,24 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     })
     const executeBrowser = vi.spyOn(browserExecutor, 'execute').mockResolvedValue({ success: true })
     try {
-      const result = await execute(makeSender(), {
+      const runningTurn = execute(makeSender(), {
         requestId: 'hosted-browser-config-drift-request', turnId: 'hosted-browser-config-drift-turn',
         turnStartToken: 'hosted-browser-config-drift-start', sessionId: session.id
       })
+      const deadline = Date.now() + 5_000
+      let approvalWaiting = false
+      while (Date.now() < deadline) {
+        const history = await new SqliteAgentHistory(getDbConnection(db)).read('hosted-browser-config-drift-request')
+        approvalWaiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+          (event.payload as { toolCallId?: string }).toolCallId === 'desktop-browser-config-drift')
+        if (approvalWaiting) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(approvalWaiting).toBe(true)
+      changeBrowserPolicy()
+      expect(submitToolConfirmResponse('hosted-browser-config-drift-request', 'desktop-browser-config-drift', true, session.id))
+        .toMatchObject({ accepted: true })
+      const result = await runningTurn
 
       expect(result).toMatchObject({ ok: true, content: [{ type: 'text', text: '浏览器配置已变化，操作未执行。' }] })
       expect(providerCalls).toBe(2)
@@ -4812,20 +4871,13 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     writePolicyPackages(db, initialPackages)
     db.flushSave()
 
-    const originalAdmission = runtime.executionAdmission
-    let reachedClaim!: () => void
+        let reachedClaim!: () => void
     let releaseClaim!: () => void
     const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
     const claimBarrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    runtime.executionAdmission = {
-      markPermitConsumed: (...call) => originalAdmission.markPermitConsumed(...call),
-      beginDispatch: async (...call) => {
-        reachedClaim()
-        await claimBarrier
-        return originalAdmission.beginDispatch(...call)
-      },
-      invalidate: (...call) => originalAdmission.invalidate(...call),
-      settle: (...call) => originalAdmission.settle(...call)
+    let _claimPaused = false
+    ;(runtime.safetyPermits as unknown as { awaitBeforeDispatchClaim?: () => Promise<void> }).awaitBeforeDispatchClaim = async () => {
+      if (!_claimPaused) { _claimPaused = true; reachedClaim(); await claimBarrier }
     }
 
     const session = createSession(db, { name: `hosted-browser-${invalidation}-claim`, model: modelId, maxTokens: 512 })
@@ -4887,7 +4939,6 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       else expect(history.events.at(-1)).toMatchObject({ kind: 'invocation-interrupted', payload: { status: 'interrupted' } })
     } finally {
       releaseClaim()
-      runtime.executionAdmission = originalAdmission
       executeBrowser.mockRestore()
     }
   })
@@ -4930,10 +4981,11 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       executionConfig: { lane: 'desktop', model: modelId, baseUrl: endpoint, llmServiceId: 'svc-hosted', system: 'system', maxTokens: 512, enableThinking: false, locale: 'en-US' }
     })
     let announceApproval!: () => void
+    let resolvePendingApproval!: (value: never) => void
     const approvalStarted = new Promise<void>((resolve) => { announceApproval = resolve })
     vi.mocked(runApprovalAgent).mockImplementationOnce(async () => {
       announceApproval()
-      return await new Promise(() => undefined)
+      return await new Promise((resolve) => { resolvePendingApproval = resolve as (value: never) => void })
     })
     const browserConfig = { ...DEFAULT_BROWSER_CONFIG, enabled: true, navigateRequiresConfirm: true }
     const execute = registerClaudeStreamHandlers(ipcMain, {
@@ -4972,6 +5024,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       } finally { await sink.close() }
     } finally {
       if (!cancellationSent) runtime.chatCancels.signalChatCancel(turnId)
+      resolvePendingApproval?.({ ok: true, verdict: { kind: 'approve', reason: { summary: 'cancelled fixture cleanup' }, riskLevel: 'low', authorization: 'low' } } as never)
       executeBrowser.mockRestore()
     }
   })
@@ -5024,13 +5077,13 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       autoApproveThreshold = 1_000
       return { ok: true, verdict: { kind: 'approve', reason: { summary: 'threshold changed during confirmation' }, riskLevel: 'medium', authorization: 'high' } } as never
     })
-    // 阈值变化使原审批失效；拒绝重新确认以证明旧批准不会被沿用。
-    vi.mocked(waitForToolConfirm).mockResolvedValueOnce('rejected' as never)
-
     const requestId = `hosted-${toolName}-config-drift-request`
     const turnId = `hosted-${toolName}-config-drift-turn`
     const startToken = `hosted-${toolName}-config-drift-start`
     const session = createSession(db, { name: `hosted-${toolName}-config-drift`, model: modelId, maxTokens: 512 })
+    if (toolName === 'edit_file') {
+      prepareToolConfirm(requestId, toolCallId, undefined, { toolName, lane: 'desktop', sessionId: session.id })
+    }
     const user = appendMessage(db, { id: `${requestId}-user`, sessionId: session.id, role: 'user', content: '写入这个文件', timestamp: 1, status: 'sent' })
     const assistant = appendMessage(db, { id: `${requestId}-assistant`, sessionId: session.id, role: 'assistant', content: '', timestamp: 2, status: 'streaming' })
     createPersistedTurn(db, {
@@ -5051,14 +5104,27 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     })
     const executeWrite = vi.spyOn(writeFileExecutor, 'execute')
     const executeEdit = vi.spyOn(editFileExecutor, 'execute')
-    const result = await execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
+    const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
 
     try {
+      if (toolName === 'edit_file') {
+        const deadline = Date.now() + 5_000
+        let approvalWaiting = false
+        while (Date.now() < deadline) {
+          const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+          approvalWaiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+            (event.payload as { toolCallId?: string; answerer?: string }).toolCallId === toolCallId &&
+            (event.payload as { answerer?: string }).answerer === 'user')
+          if (approvalWaiting) break
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        expect(approvalWaiting).toBe(true)
+        expect(submitToolConfirmResponse(requestId, toolCallId, false, session.id)).toMatchObject({ accepted: true })
+      }
+      const result = await runningTurn
       expect(result).toMatchObject({ ok: true, content: [{ type: 'text', text: '配置变化后已停止写入。' }] })
       expect(providerCalls).toBe(toolName === 'edit_file' ? 3 : 2)
       expect(runApprovalAgent).toHaveBeenCalledOnce()
-      if (toolName === 'edit_file') expect(waitForToolConfirm).toHaveBeenCalledOnce()
-      else expect(waitForToolConfirm).not.toHaveBeenCalled()
       expect(executeWrite).not.toHaveBeenCalled()
       expect(executeEdit).not.toHaveBeenCalled()
       if (toolName === 'write_file') await expect(fs.access(targetPath)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -5078,7 +5144,6 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
   })
 
   it('rechecks a Hosted sensitive read after the approved file identity changes while confirmation is pending', async () => {
-    vi.mocked(waitForToolConfirm).mockReset().mockResolvedValue('approved' as never)
     workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-sdk-hosted-read-identity-drift-'))
     const targetPath = path.join(workDir, '.env')
     await fs.writeFile(targetPath, 'SECRET=before')
@@ -5110,14 +5175,10 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     const register = runtime.modelProviders.register.bind(runtime.modelProviders)
     runtime.modelProviders.register = (profile, provider) => profile.routeId === routeId ? routeId : register(profile, provider)
     setDefaultAgentRuntime(runtime)
-    vi.mocked(waitForToolConfirm).mockImplementationOnce(async () => {
-      await fs.rename(targetPath, `${targetPath}.approved`)
-      await fs.writeFile(targetPath, 'SECRET=after')
-      return 'approved'
-    })
-    vi.mocked(waitForToolConfirm).mockResolvedValueOnce('rejected' as never)
-
     const session = createSession(db, { id: 'hosted-read-identity-drift-session', name: 'hosted-read-identity-drift', model: modelId, maxTokens: 512 })
+    const requestId = 'hosted-read-identity-drift-request'
+    const toolCallId = 'desktop-read-identity-drift'
+    prepareToolConfirm(requestId, toolCallId, undefined, { toolName: 'read_file', lane: 'desktop', sessionId: session.id })
     const user = appendMessage(db, { id: 'hosted-read-identity-drift-user', sessionId: session.id, role: 'user', content: '读取环境配置', timestamp: 1, status: 'sent' })
     const assistant = appendMessage(db, { id: 'hosted-read-identity-drift-assistant', sessionId: session.id, role: 'assistant', content: '', timestamp: 2, status: 'streaming' })
     createPersistedTurn(db, {
@@ -5136,15 +5197,33 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     })
     const executeRead = vi.spyOn(readFileExecutor, 'execute')
 
-    const result = await execute(makeSender(), {
+    const runningTurn = execute(makeSender(), {
       requestId: 'hosted-read-identity-drift-request', turnId: 'hosted-read-identity-drift-turn',
       turnStartToken: 'hosted-read-identity-drift-start', sessionId: session.id
     })
 
     try {
+      const waitForApprovalCount = async (minimum: number) => {
+        const deadline = Date.now() + 5_000
+        while (Date.now() < deadline) {
+          const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+          const count = history.events.filter((event) => event.kind === 'approval-waiting' &&
+            (event.payload as { toolCallId?: string; answerer?: string }).toolCallId === toolCallId &&
+            (event.payload as { answerer?: string }).answerer === 'user').length
+          if (count >= minimum) return count
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        return 0
+      }
+      expect(await waitForApprovalCount(1)).toBeGreaterThanOrEqual(1)
+      await fs.rename(targetPath, `${targetPath}.approved`)
+      await fs.writeFile(targetPath, 'SECRET=after')
+      expect(submitToolConfirmResponse(requestId, toolCallId, true, session.id)).toMatchObject({ accepted: true })
+      expect(await waitForApprovalCount(2)).toBeGreaterThanOrEqual(2)
+      expect(submitToolConfirmResponse(requestId, toolCallId, false, session.id)).toMatchObject({ accepted: true })
+      const result = await runningTurn
       expect(result).toMatchObject({ ok: true, content: [{ type: 'text', text: '确认期间文件发生变化，已停止读取。' }] })
       expect(providerCalls).toBe(2)
-      expect(waitForToolConfirm).toHaveBeenCalledTimes(2)
       expect(executeRead).not.toHaveBeenCalled()
       const history = await new SqliteAgentHistory(getDbConnection(db)).read('hosted-read-identity-drift-request')
       expect(history.events.find((event) => event.kind === 'tool-call-not-dispatched')?.payload).toMatchObject({
@@ -5193,19 +5272,10 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     const register = runtime.modelProviders.register.bind(runtime.modelProviders)
     runtime.modelProviders.register = (profile, provider) => profile.routeId === routeId ? routeId : register(profile, provider)
     setDefaultAgentRuntime(runtime)
-    vi.mocked(waitForToolConfirm).mockImplementationOnce(async () => {
-      await fs.rename(targetPath, `${targetPath}.approved`)
-      if (toolName === 'list_directory') {
-        await fs.mkdir(targetPath)
-        await fs.writeFile(path.join(targetPath, 'after.txt'), 'after')
-      } else {
-        await fs.writeFile(targetPath, 'after secret')
-      }
-      return 'approved'
-    })
-    vi.mocked(waitForToolConfirm).mockResolvedValueOnce('rejected' as never)
-
     const session = createSession(db, { id: `hosted-${toolName}-read-drift-session`, name: `hosted-${toolName}-read-drift`, model: modelId, maxTokens: 512 })
+    const requestId = `hosted-${toolName}-read-drift-request`
+    const toolCallId = `desktop-${toolName}-read-drift`
+    prepareToolConfirm(requestId, toolCallId, undefined, { toolName, lane: 'desktop', sessionId: session.id })
     const user = appendMessage(db, { id: `hosted-${toolName}-read-drift-user`, sessionId: session.id, role: 'user', content: '读取环境信息', timestamp: 1, status: 'sent' })
     const assistant = appendMessage(db, { id: `hosted-${toolName}-read-drift-assistant`, sessionId: session.id, role: 'assistant', content: '', timestamp: 2, status: 'streaming' })
     createPersistedTurn(db, {
@@ -5224,15 +5294,38 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     })
     const executeDirectory = vi.spyOn(toolName === 'list_directory' ? listDirectoryExecutor : grepExecutor, 'execute')
 
-    const result = await execute(makeSender(), {
+    const runningTurn = execute(makeSender(), {
       requestId: `hosted-${toolName}-read-drift-request`, turnId: `hosted-${toolName}-read-drift-turn`,
       turnStartToken: `hosted-${toolName}-read-drift-start`, sessionId: session.id
     })
 
     try {
+      const waitForApprovalCount = async (minimum: number) => {
+        const deadline = Date.now() + 5_000
+        while (Date.now() < deadline) {
+          const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+          const count = history.events.filter((event) => event.kind === 'approval-waiting' &&
+            (event.payload as { toolCallId?: string; answerer?: string }).toolCallId === toolCallId &&
+            (event.payload as { answerer?: string }).answerer === 'user').length
+          if (count >= minimum) return count
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        return 0
+      }
+      expect(await waitForApprovalCount(1)).toBeGreaterThanOrEqual(1)
+      await fs.rename(targetPath, `${targetPath}.approved`)
+      if (toolName === 'list_directory') {
+        await fs.mkdir(targetPath)
+        await fs.writeFile(path.join(targetPath, 'after.txt'), 'after')
+      } else {
+        await fs.writeFile(targetPath, 'after secret')
+      }
+      expect(submitToolConfirmResponse(requestId, toolCallId, true, session.id)).toMatchObject({ accepted: true })
+      expect(await waitForApprovalCount(2)).toBeGreaterThanOrEqual(2)
+      expect(submitToolConfirmResponse(requestId, toolCallId, false, session.id)).toMatchObject({ accepted: true })
+      const result = await runningTurn
       expect(result).toMatchObject({ ok: true, content: [{ type: 'text', text: '确认期间目录发生变化，已停止读取。' }] })
       expect(providerCalls).toBe(2)
-      expect(waitForToolConfirm).toHaveBeenCalledTimes(2)
       expect(executeDirectory).not.toHaveBeenCalled()
       const history = await new SqliteAgentHistory(getDbConnection(db)).read(`hosted-${toolName}-read-drift-request`)
       expect(history.events.find((event) => event.kind === 'tool-call-not-dispatched')?.payload).toMatchObject({
@@ -5284,10 +5377,10 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     runtime.modelProviders.register = (profile, provider) => profile.routeId === route.routeId ? route.routeId : registerProvider(profile, provider)
     setDefaultAgentRuntime(runtime)
     let toolsConfig = { ...DEFAULT_TOOLS_CONFIG, scriptTimeout: 30 }
-    vi.mocked(waitForToolConfirm).mockImplementationOnce(async () => {
-      toolsConfig = changeToolsConfig(toolsConfig)
-      return 'approved' as never
-    })
+    let resolveAgentApproval!: (value: never) => void
+    vi.mocked(runApprovalAgent).mockImplementationOnce(async () => await new Promise((resolve) => {
+      resolveAgentApproval = resolve as (value: never) => void
+    }))
 
     const session = createSession(db, { name: 'hosted-script-config-drift', model: modelId, maxTokens: 512 })
     const user = appendMessage(db, { id: `${toolCallId}-user`, sessionId: session.id, role: 'user', content: 'run the requested script', timestamp: 1, status: 'sent' })
@@ -5307,11 +5400,24 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     })
     const executeScript = vi.spyOn(runScriptExecutor, 'execute')
 
-    const result = await execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
+    const runningTurn = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
     try {
+      const deadline = Date.now() + 5_000
+      let approvalWaiting = false
+      while (Date.now() < deadline) {
+        const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+        approvalWaiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+          (event.payload as { toolCallId?: string; answerer?: string }).toolCallId === toolCallId &&
+          (event.payload as { answerer?: string }).answerer === 'agent')
+        if (approvalWaiting) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(approvalWaiting).toBe(true)
+      toolsConfig = changeToolsConfig(toolsConfig)
+      resolveAgentApproval({ ok: true, verdict: { kind: 'approve', reason: { summary: 'script configuration drift fixture' }, riskLevel: 'medium', authorization: 'high' } } as never)
+      const result = await runningTurn
       expect(result).toMatchObject({ ok: true, content: [{ type: 'text', text: '脚本配置在确认期间变化，未执行。' }] })
       expect(providerCalls).toBe(2)
-      expect(waitForToolConfirm).toHaveBeenCalledOnce()
       expect(executeScript).not.toHaveBeenCalled()
       await expect(fs.access(markerPath)).rejects.toMatchObject({ code: 'ENOENT' })
       const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
@@ -5364,13 +5470,7 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
       contextBoundarySequence: user.sequence, state: 'prepared', startToken,
       executionConfig: { lane: 'desktop', model: modelId, baseUrl: endpoint, llmServiceId: 'svc-hosted', system: 'system', maxTokens: 512, enableThinking: false, locale: 'en-US' }
     })
-    let releaseShellApproval!: (outcome: 'approved') => void
-    let notifyShellApprovalWaiting!: () => void
-    const shellApprovalWaiting = new Promise<void>((resolve) => { notifyShellApprovalWaiting = resolve })
-    vi.mocked(waitForToolConfirm).mockImplementationOnce(() => new Promise((resolve) => {
-      releaseShellApproval = resolve as (outcome: 'approved') => void
-      notifyShellApprovalWaiting()
-    }))
+    prepareToolConfirm(requestId, toolCallId, undefined, { toolName: 'run_shell', lane: 'desktop', sessionId: session.id })
     const execute = registerClaudeStreamHandlers(ipcMain, {
       getApiKey: async () => 'test-key', getWorkDir: () => workDir, resolveWorkDirForSession: () => workDir, getUserDataPath: () => workDir,
       getToolsConfig: () => DEFAULT_TOOLS_CONFIG,
@@ -5383,14 +5483,23 @@ describe('claudeStreamHandlers Hosted production handoff', () => {
     const executeShell = vi.spyOn(runShellExecutor, 'executePreparedShellExecutionWithHostFallback')
       .mockResolvedValue({ success: true, data: 'unexpected shell dispatch' } as never)
     const execution = execute(makeSender(), { requestId, turnId, turnStartToken: startToken, sessionId: session.id })
-    await shellApprovalWaiting
+    const deadline = Date.now() + 5_000
+    let approvalWaiting = false
+    while (Date.now() < deadline) {
+      const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
+      approvalWaiting = history.events.some((event) => event.kind === 'approval-waiting' &&
+        (event.payload as { toolCallId?: string; answerer?: string }).toolCallId === toolCallId &&
+        (event.payload as { answerer?: string }).answerer === 'user')
+      if (approvalWaiting) break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(approvalWaiting).toBe(true)
     shellConfig = { ...shellConfig, shellDefaultTimeoutSec: 1 }
-    releaseShellApproval('approved')
+    expect(submitToolConfirmResponse(requestId, toolCallId, true, session.id)).toMatchObject({ accepted: true })
     const result = await execution
     if (!result.ok) throw new Error(`Desktop shell config drift caller failed: ${JSON.stringify(result)}`)
     expect(result).toMatchObject({ ok: true, content: [{ type: 'text', text: 'ShellConfig 在确认期间收紧超时，命令未执行。' }] })
     expect(providerCalls).toBe(2)
-    expect(waitForToolConfirm).toHaveBeenCalledOnce()
     expect(executeShell).not.toHaveBeenCalled()
     const history = await new SqliteAgentHistory(getDbConnection(db)).read(requestId)
     expect(history.events.find((event) => event.kind === 'tool-call-not-dispatched')?.payload).toMatchObject({ toolCallId, reason: 'PREPARED_RECHECK_FAILED' })

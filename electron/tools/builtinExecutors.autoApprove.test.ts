@@ -4,8 +4,8 @@ import path from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { evaluateFileToolAutoApproval } from './writeFileAutoApproval'
 import { DEFAULT_TOOLS_CONFIG } from '../../src/shared/domainTypes'
-import type { WritePathFact } from '../confirmation/extractors/writePathFacts'
-import { probeWritePathFact } from '../confirmation/extractors/writePathFacts'
+import type { WritePathFact } from '../pathSecurity'
+import { probeWritePathFact } from '../pathSecurity'
 
 describe('file auto approval integration', () => {
   let workDir: string

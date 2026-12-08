@@ -168,6 +168,7 @@ describe('evaluateToolCallGate 端口语义等价（与 appDb 路径同判）', 
     const r = await evaluateToolCallGate(base({
       toolName: 'run_shell',
       toolInput: { command: 'git status' },
+      workDir: process.cwd(),
       shellConfig: shellConfig as never,
       audit: materials.audit,
       effectiveRules: materials.effectiveRules,

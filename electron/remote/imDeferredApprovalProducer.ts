@@ -5,12 +5,8 @@ import type { RemoteContext } from '../tools/types'
 import type { SessionStorage } from '../sessionStorage/host/ports'
 import type { AppDatabase } from '../database/sqliteStore'
 import type { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
-import type { createDeferredTodoCapacityController } from '../confirmation/deferredTodoCapacity'
-import type { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import type { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
 import type { createDeferredApprovalNotificationDelivery } from './deferredApprovalNotificationDelivery'
-import { createDeferredTodoAdmission } from '../confirmation/deferredTodoAdmission'
-import { createDeferredApprovalAdapter } from '../confirmation/deferredApprovalAdapter'
 import { resolveImAsyncApprovalDisposition } from '../confirmation/imAsyncApprovalPolicy'
 import { commitDeferredTaskCheckpoint } from '../database/taskControl'
 import { getDbConnection } from '../database/sqliteStore'
@@ -71,8 +67,8 @@ export function createImDeferredApprovalProducer(input: {
   db: AppDatabase
   channel: 'feishu' | 'wechat'
   todoStore: ReturnType<typeof createDeferredTodoStore>
-  capacity: ReturnType<typeof createDeferredTodoCapacityController>
-  intentStore: ReturnType<typeof createSecurityActionIntentStore>
+  capacity?: unknown
+  intentStore?: unknown
   envelopeStore: ReturnType<typeof createDeferredEnvelopeStore>
   notificationDelivery: ReturnType<typeof createDeferredApprovalNotificationDelivery>
   isEnabled(): boolean
@@ -81,29 +77,6 @@ export function createImDeferredApprovalProducer(input: {
   onFallback?(reason: string): void
   ttlMs?: number
 }) {
-  const admission = createDeferredTodoAdmission({
-    capacity: input.capacity,
-    todoStore: { create: (todo) => input.todoStore.create(todo as never) },
-    dispatch: () => undefined,
-    sendReceipt: () => undefined
-  })
-  const adapter = createDeferredApprovalAdapter({
-    admission,
-    dispatch: () => undefined,
-    intentStore: input.intentStore,
-    envelopeStore: input.envelopeStore,
-    commitTaskCheckpoint: (todo, todoId) => {
-      const binding = todo.taskBinding as RemoteContext['taskBinding']
-      if (!binding) return null
-      const result = commitDeferredTaskCheckpoint(input.db, {
-        sessionId: String(todo.originSessionId), ownerId: String(todo.ownerId), workflowId: binding.workflowId,
-        taskId: binding.taskId, planRevision: binding.planRevision, expectedRevision: binding.revision,
-        invocationId: String(todo.invocationId), todoId, stepId: binding.stepId
-      })
-      return result.ok ? result.checkpoint : null
-    },
-    invalidateTodo: (todoId) => { input.todoStore.invalidate(todoId) }
-  })
 
   return {
     async defer(
@@ -224,12 +197,11 @@ export function createImDeferredApprovalProducer(input: {
       if (existingTodo) {
         const existingEnvelope = input.envelopeStore.get(invocationId)
         const sameEnvelope = existingEnvelope && input.envelopeStore.verify(existingEnvelope, envelope).ok
-        const existingIntent = input.intentStore.get(invocationId)
         const notifications = input.notificationDelivery.list(existingTodo.todoId)
         if (existingTodo.status !== 'pending' || existingTodo.originSessionId !== remoteContext.originSessionId ||
           existingTodo.workflowId !== binding.workflowId || existingTodo.taskId !== binding.taskId ||
           existingTodo.stepId !== binding.stepId || existingTodo.planRevision !== binding.planRevision || !sameEnvelope ||
-          !existingIntent?.checkpointId || !input.intentStore.authorizeResume(invocationId) || notifications.length === 0) {
+          !existingTodo.checkpointId || !input.todoStore.authorizeResume(invocationId) || notifications.length === 0) {
           return existingTodo.status === 'pending' ? existingPendingResult(notifications.at(-1)) : cannotDefer('existing-todo-binding-invalid')
         }
         const causeValue = humanRequired ? 'human-required' : primaryOutcome.cause
@@ -238,7 +210,7 @@ export function createImDeferredApprovalProducer(input: {
         const cause = causes.find((candidate) => candidate === causeValue) ?? 'agent-undetermined'
         return { kind: 'deferred', todoId: existingTodo.todoId, invocationId, cause, executionState: 'not-executed' as const,
           retryable: false, nextStep: 'await-user' as const,
-          checkpointRef: { checkpointId: existingIntent.checkpointId, workflowRevision: existingIntent.checkpointWorkflowRevision! } }
+          checkpointRef: { checkpointId: existingTodo.checkpointId, workflowRevision: existingTodo.checkpointWorkflowRevision! } }
       }
       const targetFingerprint = actionTargetFingerprint(call.toolName, call.input as Record<string, unknown>)
       if (targetFingerprint) {
@@ -254,51 +226,52 @@ export function createImDeferredApprovalProducer(input: {
           }
         }
       }
-      const result = await adapter.resolve({
-        approval,
-        eligibility: { kind: 'eligible', todoId },
-        todo: {
-        todoId, invocationId, reservationId: `reservation:${invocationId}`, originSessionId: remoteContext.originSessionId,
-          ...(remoteContext.trackContext ? { trackId: remoteContext.trackContext.trackId } : {}),
-          channel: input.channel,
-          identityKey, ownerId, authorizationEpoch, rule, workflowId: binding.workflowId, taskId: binding.taskId,
-          stepId: binding.stepId, planRevision: binding.planRevision, taskBinding: binding,
-          ...(policyBinding ? { policyBehaviorVersion: policyBinding.policyBehaviorVersion } : {}),
-          createdAt: now, expiresAt: now + ttlMs
-        },
-        ttlMs,
-        policy: { ...policy, actionClass: typedActionClass, evidence: { ...policy.evidence, kind: taskDigest ? 'direct' : 'incomplete' } },
-        envelope
+      const createdTodo = input.todoStore.tryCreate({
+        todoId, invocationId, originSessionId: remoteContext.originSessionId,
+        ...(remoteContext.trackContext ? { trackId: remoteContext.trackContext.trackId } : {}),
+        channel: input.channel, identityKey, ownerId, authorizationEpoch, rule,
+        workflowId: binding.workflowId, taskId: binding.taskId, stepId: binding.stepId, planRevision: binding.planRevision,
+        ...(policyBinding ? { policyBehaviorVersion: policyBinding.policyBehaviorVersion } : {}),
+        createdAt: now, expiresAt: now + ttlMs
       })
-      if (!result || typeof result !== 'object' || (result as { kind?: unknown }).kind !== 'deferred') return cannotDefer('todo-admission-failed')
-      const rollback = async () => {
+      if (!createdTodo.ok) return cannotDefer(`deferred-capacity-exhausted:${createdTodo.reason}`)
+      try {
+        input.envelopeStore.put(envelope)
+        const ckpt = commitDeferredTaskCheckpoint(input.db, {
+          sessionId: remoteContext.originSessionId, ownerId, workflowId: binding.workflowId,
+          taskId: binding.taskId, planRevision: binding.planRevision, expectedRevision: binding.revision,
+          invocationId, todoId, stepId: binding.stepId
+        })
+        if (!ckpt.ok || !input.todoStore.setCheckpoint(invocationId, ckpt.checkpoint, now)) {
+          input.todoStore.invalidate(todoId, now)
+          return cannotDefer('checkpoint-commit-failed')
+        }
+        const rollback = () => { input.todoStore.invalidate(todoId) }
+        const delivered = await input.notificationDelivery.createAndSend({
+          todoId, invocationId, channel: input.channel, identityKey, ownerId, authorizationEpoch, rule,
+          safeActionSummary: typeof (facts.summary as { text?: unknown } | undefined)?.text === 'string' ? (facts.summary as { text: string }).text : call.toolName,
+          safeTargetSummary,
+          impactSummary: `${facts.actionClass}, ${facts.baseRiskLevel ?? context.decision.riskLevel ?? 'unknown'} impact`,
+          reasonSummary: confirmation.reasonCode,
+          userDelegation: taskDigest, untrustedMaterial: '', ...(attachmentInfo ? { attachmentInfo } : {}), now
+        })
+        if (delivered.state === 'not_ready') {
+          rollback()
+          return cannotDefer('notification-not-ready')
+        }
+        const savedTodo = input.todoStore.findByInvocation(invocationId)
+        if (!savedTodo?.checkpointId || !input.todoStore.authorizeResume(invocationId)) {
+          rollback()
+          return cannotDefer('checkpoint-not-authorized')
+        }
+        const cause = disposition.cause
+        return { kind: 'deferred', todoId, invocationId, cause, executionState: 'not-executed' as const,
+          retryable: false, nextStep: 'await-user' as const,
+          checkpointRef: { checkpointId: savedTodo.checkpointId, workflowRevision: savedTodo.checkpointWorkflowRevision! } }
+      } catch {
         input.todoStore.invalidate(todoId)
-        input.capacity.releaseByInvocation(invocationId)
+        return cannotDefer('todo-admission-failed')
       }
-      const delivered = await input.notificationDelivery.createAndSend({
-        todoId, invocationId, channel: input.channel, identityKey, ownerId, authorizationEpoch, rule,
-        safeActionSummary: typeof (facts.summary as { text?: unknown } | undefined)?.text === 'string' ? (facts.summary as { text: string }).text : call.toolName,
-        safeTargetSummary,
-        impactSummary: `${facts.actionClass}, ${facts.baseRiskLevel ?? context.decision.riskLevel ?? 'unknown'} impact`,
-        reasonSummary: confirmation.reasonCode,
-        userDelegation: taskDigest, untrustedMaterial: '', ...(attachmentInfo ? { attachmentInfo } : {}), now
-      })
-      if (delivered.state === 'not_ready') {
-        await rollback()
-        return cannotDefer('notification-not-ready')
-      }
-      const intent = input.intentStore.get(invocationId)
-      if (!intent?.checkpointId || !input.intentStore.authorizeResume(invocationId)) {
-        await rollback()
-        return cannotDefer('checkpoint-not-authorized')
-      }
-      const causeValue = (result as { cause?: unknown }).cause
-      const causes: readonly DeferredApprovalCause[] = ['human-required', 'agent-deny', 'agent-undetermined', 'unavailable',
-        'timeout', 'unparsable', 'outbound-requires-human', 'insufficient-delegation-evidence']
-      const cause = causes.find((candidate) => candidate === causeValue) ?? (humanRequired ? 'human-required' : 'agent-undetermined')
-      return { kind: 'deferred', todoId, invocationId, cause, executionState: 'not-executed' as const,
-        retryable: false, nextStep: 'await-user' as const,
-        checkpointRef: { checkpointId: intent.checkpointId, workflowRevision: intent.checkpointWorkflowRevision! } }
     }
   }
 }

@@ -3,7 +3,6 @@ import type { ToolCallRecord } from '../../../shared/domainTypes'
 import type { ToolConfirmHandler } from '../../../shared/toolConfirm'
 import { summarizeLarkCliConfirmInput } from '../../../shared/larkCliDisplay'
 import { ConfirmCardDecision } from './ConfirmCardDecision'
-import { MemoryTierSelect } from './MemoryTierSelect'
 import { useTypedTranslation } from '../../i18n/useTypedTranslation'
 
 type Props = {
@@ -45,6 +44,9 @@ export function LarkCliConfirmCard({ record, onConfirm }: Props) {
             <span className="write-confirm-card__stat write-confirm-card__stat--write">{t('confirm.lark.writeBadge')}</span>
           ) : undefined
         }
+        memoryTierOptions={memoryTierOptions}
+        memoryTier={memoryTier}
+        onMemoryTierChange={setMemoryTier}
       >
         <div className="write-confirm-card__subject lark-cli-confirm-card__subject">
           <pre className="write-confirm-card__subject-value write-confirm-card__subject-value--code" title={summary.command}>
@@ -59,7 +61,6 @@ export function LarkCliConfirmCard({ record, onConfirm }: Props) {
               </span>
             </div>
           ) : null}
-          <MemoryTierSelect options={memoryTierOptions} value={memoryTier} onChange={setMemoryTier} />
         </div>
       </ConfirmCardDecision>
     </div>

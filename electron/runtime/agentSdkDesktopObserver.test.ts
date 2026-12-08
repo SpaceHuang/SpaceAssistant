@@ -5,9 +5,8 @@ import { createAgentSdkDesktopObserver } from './agentSdkDesktopObserver'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { ModelProviderRegistry } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { createPermitBoundToolExecutionPort } from '../../packages/agent-sdk/src/toolExecutionPort'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
 import { buildRequestHeaderPayload } from '../../src/shared/requestContext'
@@ -93,7 +92,7 @@ describe('createAgentSdkDesktopObserver', () => {
       const invocationId = 'agents-race'
       const capabilities = new CapabilityRegistry()
       capabilities.define(invocationId, [])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const history = new MemoryHistory()
       await runAgentTurn({
         registry, routeId: route.routeId, invocationId, history,
@@ -102,7 +101,7 @@ describe('createAgentSdkDesktopObserver', () => {
         safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (binding) => ({ kind: 'allow', authorizationVersion: binding.authorizationVersion }) } }),
         prepareTool: async () => { throw new Error('no tools expected') },
         toolExecution: createPermitBoundToolExecutionPort({
-          permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+          permits, allowedPhase: 'recheck',
           resolveExpected: async () => { throw new Error('no tools expected') },
           execute: async () => ({ output: 'no tools expected' })
         }),
@@ -289,7 +288,7 @@ describe('createAgentSdkDesktopObserver', () => {
       } })
       const capabilities = new CapabilityRegistry()
       capabilities.define(invocationId, ['lookup'])
-      const permits = new InMemorySafetyPermitStore()
+      const permits = new InMemoryExecutionPermitStore()
       const binding = { requestId: invocationId, turnId: 'agents-turn', invocationId, toolCallId: 'capture-tool', capabilityId: 'lookup',
         inputSnapshotHash: 'input', planDigest: 'plan', factsDigest: 'facts', authorizationVersion: 'auth-v1' }
       const history = new MemoryHistory()
@@ -302,7 +301,7 @@ describe('createAgentSdkDesktopObserver', () => {
         safetyGate: new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async (value) => ({ kind: 'allow', authorizationVersion: value.authorizationVersion }) } }),
         prepareTool: async (call, stage) => ({ ...binding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName,
           phase: stage.kind === 'initial' ? 'initial-compat' : 'recheck' }),
-        toolExecution: createPermitBoundToolExecutionPort({ permits, admission: new InMemoryExecutionAdmissionCoordinator(), allowedPhase: 'recheck',
+        toolExecution: createPermitBoundToolExecutionPort({ permits, allowedPhase: 'recheck',
           resolveExpected: async (call) => ({ ...binding, invocationId: call.invocationId, toolCallId: call.toolCallId, capabilityId: call.toolName, phase: 'recheck' }),
           execute: async () => ({ output: 'tool done' }) }),
         afterToolResult: async () => { await writeFile(filePath, 'instruction B', 'utf8') },

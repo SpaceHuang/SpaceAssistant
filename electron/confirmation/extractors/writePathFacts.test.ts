@@ -2,7 +2,7 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import { describe, expect, it } from 'vitest'
-import { classifyWriteTargetScope, probeWritePathFact } from './writePathFacts'
+import { classifyWriteTargetScope, probeWritePathFact } from '../../pathSecurity'
 import { canCreateSymlinks } from '../../../src/test/symlinkCapability'
 
 describe('probeWritePathFact', () => {

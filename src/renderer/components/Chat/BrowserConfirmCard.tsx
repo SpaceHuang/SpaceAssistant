@@ -6,7 +6,6 @@ import { normalizeViewerUrl } from '../../../shared/viewerUrl'
 import { useDetailPanel } from '../DetailPanel/DetailPanelContext'
 import { summarizeBrowserConfirmInput } from './browserConfirmDisplay'
 import { ConfirmCardDecision } from './ConfirmCardDecision'
-import { MemoryTierSelect } from './MemoryTierSelect'
 import { useTypedTranslation } from '../../i18n/useTypedTranslation'
 import { runtimeText } from '../../i18n/runtimeText'
 
@@ -127,6 +126,9 @@ export function BrowserConfirmCard({ record, onConfirm }: Props) {
         allowLabel={allowLabel}
         denyLabel={t('confirm.browser.deny')}
         onConfirm={handleConfirm}
+        memoryTierOptions={memoryTierOptions}
+        memoryTier={memoryTier}
+        onMemoryTierChange={setMemoryTier}
       >
         <div className="write-confirm-card__subject browser-confirm-card__subject">
           {action === 'act' ? (
@@ -211,7 +213,6 @@ export function BrowserConfirmCard({ record, onConfirm }: Props) {
               ) : null}
             </div>
           ) : null}
-          <MemoryTierSelect options={memoryTierOptions} value={memoryTier} onChange={setMemoryTier} />
         </div>
       </ConfirmCardDecision>
     </div>

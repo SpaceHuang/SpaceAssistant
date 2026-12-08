@@ -26,25 +26,6 @@ export interface ApprovalRecord {
   revision: number
 }
 
-const terminal = new Set<ApprovalStatus>(['approved', 'denied', 'unavailable', 'timed-out', 'cancelled'])
-
-/** In-memory canonical fact store; persistence is supplied by the host History port. */
-export class ApprovalFactStore {
-  private readonly records = new Map<string, ApprovalRecord>()
-
-  apply(next: ApprovalRecord): boolean {
-    const current = this.records.get(next.approvalId)
-    if (current && (current.attemptId !== next.attemptId || next.revision <= current.revision || terminal.has(current.status))) return false
-    this.records.set(next.approvalId, structuredClone(next))
-    return true
-  }
-
-  get(approvalId: string): ApprovalRecord | undefined {
-    const value = this.records.get(approvalId)
-    return value && structuredClone(value)
-  }
-}
-
 export type ApprovalRequest = { requestId: string; parentTaskId: string; deadlineAt?: number }
 export type ApprovalLease = { kind: 'granted'; release: () => void }
 export type ApprovalAcquireResult = ApprovalLease | { kind: 'rejected'; cause: 'queue-full' | 'cancelled' | 'parent-limit' | 'timeout' }

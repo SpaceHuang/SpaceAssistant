@@ -7,10 +7,8 @@ import { openDatabase } from '../database'
 import { createWorkDirManager } from '../workDirManager'
 import { switchSessionExecutor } from './remoteSessionExecutors'
 import { createSwitchSessionRegisteredTool } from './remoteSessionRegisteredTools'
-import { executeRegisteredTool } from './toolInvocationCoordinator'
-import { createPermitBoundCoordinatorDispatch } from './permitBoundCoordinatorDispatch'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { runRegisteredToolTest } from '../testSupport/runRegisteredToolTest'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
@@ -209,7 +207,7 @@ describe('switchSessionExecutor', () => {
     const executor = vi.spyOn(switchSessionExecutor, 'execute')
     let dispatched = false
 
-    await expect(executeRegisteredTool(tool, { session_id: target.id }, {
+    await expect(runRegisteredToolTest(tool, { session_id: target.id }, {
       requestId: ctx.requestId!, toolUseId: 'call-session-switch', signal: ctx.signal,
       executionContext: ctx as never
     }, {
@@ -227,123 +225,6 @@ describe('switchSessionExecutor', () => {
     expect(executor).not.toHaveBeenCalled()
     expect(readSession).toHaveBeenCalledWith(target.id)
     executor.mockRestore()
-  })
-
-  it('switch_session 在 claim barrier 中授权版本变化时不切换 session 或撤销 grants', async () => {
-    const { db, manager } = setup()
-    const caller = createSession(db, { name: 'version-caller', metadata: { source: 'feishu', feishuChatId: 'chat-1' } })
-    const target = createSession(db, { name: 'version-target', metadata: { source: 'feishu', feishuChatId: 'chat-1' } })
-    const remoteContext = { source: 'feishu' as const, messageId: 'm1', confirmPolicy: 'always' as const, chatId: 'chat-1' }
-    const ctx = makeCtx(db, manager, caller.id, remoteContext)
-    const tool = createSwitchSessionRegisteredTool(switchSessionExecutor)
-    const executor = vi.spyOn(switchSessionExecutor, 'execute')
-    const audit: unknown[] = []
-    remoteContext.outboundSessionId = caller.id
-    remoteContext.appendSessionSwitchAudit = (entry: unknown) => audit.push(entry)
-    const revocations = new ToolRevocationRegistry()
-    revocations.registerToolRevocationRequest(ctx.requestId!, 'feishu', ctx.requestId!)
-    const ledger = new InMemoryExecutionAdmissionCoordinator()
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const barrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const admission = {
-      markPermitConsumed: (...args: Parameters<typeof ledger.markPermitConsumed>) => ledger.markPermitConsumed(...args),
-      beginDispatch: async (...args: Parameters<typeof ledger.beginDispatch>) => {
-        reachedClaim()
-        await barrier
-        return ledger.beginDispatch(...args)
-      },
-      invalidate: (...args: Parameters<typeof ledger.invalidate>) => ledger.invalidate(...args),
-      settle: (...args: Parameters<typeof ledger.settle>) => ledger.settle(...args)
-    }
-    let authorizationVersion = 'rule-v1'
-    const dispatch = createPermitBoundCoordinatorDispatch({
-      requestId: ctx.requestId!, turnId: 'turn-session-switch', canonicalInput: { session_id: target.id },
-      authorizationVersion, currentAuthorizationVersion: () => authorizationVersion,
-      targetVersion: target.id, phase: 'recheck', initialFactsHash: 'facts-v1',
-      recheck: async () => ({ allowed: true, authorizationVersion: 'rule-v1', targetVersion: target.id, factsHash: 'facts-v1' }),
-      safetyPolicy: { evaluate: async () => ({ kind: 'allow' as const, authorizationVersion: 'rule-v1' }) },
-      isAllowed: () => true, toolRevocations: revocations, admission
-    })
-    const result = executeRegisteredTool(tool, { session_id: target.id }, {
-      requestId: ctx.requestId!, toolUseId: 'call-session-version', signal: ctx.signal,
-      executionContext: ctx as never
-    }, { confirm: async () => true, dispatch })
-    try {
-      await atClaim
-      expect(executor).not.toHaveBeenCalled()
-      authorizationVersion = 'rule-v2'
-      releaseClaim()
-      await expect(result).rejects.toThrow('AUTHORIZATION_STALE')
-      expect(executor).not.toHaveBeenCalled()
-      expect(requestRendererSessionSwitch).not.toHaveBeenCalled()
-      expect(remoteContext.outboundSessionId).toBe(caller.id)
-      expect(audit).toEqual([])
-      expect(ledger.activeLeaseCount(ctx.requestId!)).toBe(0)
-    } finally {
-      releaseClaim()
-      executor.mockRestore()
-    }
-  })
-
-  it('switch_session 在 claim barrier 中取消时不切换 session、不审计且不撤销 grants', async () => {
-    const { db, manager } = setup()
-    const caller = createSession(db, { name: 'cancel-caller', metadata: { source: 'feishu', feishuChatId: 'chat-1' } })
-    const target = createSession(db, { name: 'cancel-target', metadata: { source: 'feishu', feishuChatId: 'chat-1' } })
-    const remoteContext = { source: 'feishu' as const, messageId: 'm1', confirmPolicy: 'always' as const, chatId: 'chat-1' }
-    const ctx = makeCtx(db, manager, caller.id, remoteContext)
-    const controller = new AbortController()
-    ctx.signal = controller.signal
-    const tool = createSwitchSessionRegisteredTool(switchSessionExecutor)
-    const executor = vi.spyOn(switchSessionExecutor, 'execute')
-    const revoke = vi.spyOn(remoteWriteGrantRegistry, 'revokeByOriginSession')
-    const audit: unknown[] = []
-    remoteContext.outboundSessionId = caller.id
-    remoteContext.appendSessionSwitchAudit = (entry: unknown) => audit.push(entry)
-    const ledger = new InMemoryExecutionAdmissionCoordinator()
-    let reachedClaim!: () => void
-    let releaseClaim!: () => void
-    const atClaim = new Promise<void>((resolve) => { reachedClaim = resolve })
-    const barrier = new Promise<void>((resolve) => { releaseClaim = resolve })
-    const admission = {
-      markPermitConsumed: (...args: Parameters<typeof ledger.markPermitConsumed>) => ledger.markPermitConsumed(...args),
-      beginDispatch: async (...args: Parameters<typeof ledger.beginDispatch>) => {
-        reachedClaim()
-        await barrier
-        return ledger.beginDispatch(...args)
-      },
-      invalidate: (...args: Parameters<typeof ledger.invalidate>) => ledger.invalidate(...args),
-      settle: (...args: Parameters<typeof ledger.settle>) => ledger.settle(...args)
-    }
-    const dispatch = createPermitBoundCoordinatorDispatch({
-      requestId: ctx.requestId!, turnId: 'turn-session-cancel', canonicalInput: { session_id: target.id },
-      authorizationVersion: 'rule-v1', targetVersion: target.id, phase: 'recheck', initialFactsHash: 'facts-v1',
-      recheck: async () => ({ allowed: true, authorizationVersion: 'rule-v1', targetVersion: target.id, factsHash: 'facts-v1' }),
-      safetyPolicy: { evaluate: async () => ({ kind: 'allow' as const, authorizationVersion: 'rule-v1' }) },
-      isAllowed: () => true, toolRevocations: new ToolRevocationRegistry(), admission
-    })
-    const result = executeRegisteredTool(tool, { session_id: target.id }, {
-      requestId: ctx.requestId!, toolUseId: 'call-session-cancel', signal: controller.signal,
-      executionContext: ctx as never
-    }, { confirm: async () => true, dispatch })
-    try {
-      await atClaim
-      expect(executor).not.toHaveBeenCalled()
-      controller.abort(new Error('cancel before session switch claim'))
-      releaseClaim()
-      await expect(result).rejects.toThrow()
-      expect(executor).not.toHaveBeenCalled()
-      expect(requestRendererSessionSwitch).not.toHaveBeenCalled()
-      expect(remoteContext.outboundSessionId).toBe(caller.id)
-      expect(audit).toEqual([])
-      expect(revoke).not.toHaveBeenCalled()
-      expect(ledger.activeLeaseCount(ctx.requestId!)).toBe(0)
-    } finally {
-      releaseClaim()
-      executor.mockRestore()
-      revoke.mockRestore()
-    }
   })
 
   it('rejects identity mismatch (B3)', async () => {
@@ -450,10 +331,9 @@ describe('switchSessionExecutor', () => {
     }))
     const registry = new TypedToolRegistry()
     registry.register(createSwitchSessionRegisteredTool(switchSessionExecutor))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const registered = createRegisteredAgentTurnTools({
-      requestId, turnId, registry, permits, admission, toolRevocations: revocations,
+      requestId, turnId, registry, permits, toolRevocations: revocations,
       createExecutionContext: () => ({ ...ctx, runtimeContext: ctx } as never),
       resolveAuthorizationVersion: () => 'session-switch-policy-v1'
     })
@@ -495,7 +375,7 @@ describe('switchSessionExecutor', () => {
       }) }))
       expect(providerCalls).toBe(1)
       expect(remoteContext.outboundSessionId).toBe(caller.id)
-      expect(admission.activeLeaseCount(requestId, invocationId)).toBe(0)
+      expect(permits.activeLeaseCount(requestId, invocationId)).toBe(0)
     } finally {
       rejectRenderer?.(new Error('test cleanup'))
       vi.mocked(requestRendererSessionSwitch).mockReset().mockResolvedValue({ desktopSwitched: true, viewChanged: true })

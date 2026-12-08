@@ -13,8 +13,7 @@ import { FileStateCache } from '../fileStateCache'
 import { DEFAULT_TOOLS_CONFIG, DEFAULT_WIKI_CONFIG, type WikiConfig } from '../../src/shared/domainTypes'
 import type { ToolExecutionContext } from './types'
 import { editFileExecutor, writeFileExecutor } from './builtinExecutors'
-import { probeWritePathFact, type WritePathProbeInput } from '../confirmation/extractors/writePathFacts'
-import { buildWriteExecutionPermit } from '../confirmation/writeExecutionPermit'
+import { probeWritePathFact, type WritePathProbeInput } from '../pathSecurity'
 import { canCreateSymlinks } from '../../src/test/symlinkCapability'
 import { pendingWikiWriteCount } from '../wiki/wikiWriteMutex'
 
@@ -92,15 +91,18 @@ async function attachWritePermit(
     }
   }
   const fact = await probeWritePathFact(probeInput)
-  ctx.writeExecutionPermit = buildWriteExecutionPermit({
-    requestId: ctx.requestId,
-    toolUseId: ctx.toolUseId,
-    toolName,
-    input: toolInput,
-    target: fact,
+  ctx.approvedPathScope = {
+    normalizedPath: fact.normalizedPath,
+    zone: fact.zone,
+    targetKind: fact.targetKind,
     decisionRuleId: 'test-write',
-    approval: 'auto-allow'
-  })
+    approval: 'auto-allow',
+    parentReal: fact.parentReal,
+    parentIdentity: fact.parentIdentity,
+    ...(fact.identity ? { identity: fact.identity } : {}),
+    ...(fact.vocabularyPath ? { vocabularyPath: fact.vocabularyPath } : {}),
+    ...(fact.scopeBase ? { scopeBase: fact.scopeBase } : {})
+  }
 }
 
 describe('执行层写挂载（T1.6/T1.7）', () => {
@@ -172,7 +174,7 @@ describe('执行层写挂载（T1.6/T1.7）', () => {
 
     const res = await writeFileExecutor.execute(input, ctx)
     expect(res.success).toBe(false)
-    expect(res.diagnostic?.caseId).toBe('write-target-type-mismatch')
+    expect(res.diagnostic?.caseId).toBe('拒绝写入硬链接目标')
   })
 
   it('T1.7③b wiki 根下拒 symlink 目标', async () => {
@@ -186,7 +188,7 @@ describe('执行层写挂载（T1.6/T1.7）', () => {
 
     const res = await writeFileExecutor.execute(input, ctx)
     expect(res.success).toBe(false)
-    expect(res.diagnostic?.caseId).toBe('write-target-type-mismatch')
+    expect(res.diagnostic?.caseId).toBe('路径包含符号链接，拒绝写入')
   })
 
   it('T1.7④ 并发双写同 wiki 文件：走互斥区且终态无交错产物', async () => {

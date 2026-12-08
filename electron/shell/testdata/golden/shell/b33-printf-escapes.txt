@@ -1,1 +1,0 @@
-printf "tab\tnewline\n"

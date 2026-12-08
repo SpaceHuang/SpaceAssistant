@@ -3,7 +3,6 @@ import { createMemoryAppDb } from '../database/testHelpers'
 import { createSession } from '../database/operations'
 import { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
 import { createDeferredEnvelopeStore } from '../confirmation/deferredEnvelopeStore'
-import { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { isRequestLeaseOwner, releaseRemoteSession, resetRunningRemoteAgentRegistryForTests, tryClaimRemoteSession } from './remoteAgentRegistry'
 import { createDeferredResumeCoordinator } from './deferredResumeCoordinator'
 import { getDbConnection } from '../database/sqliteStore'
@@ -26,7 +25,7 @@ describe('deferred resume request boundary', () => {
       const todo = todoStore.create({ todoId: `fresh-approval-${channel}-todo`, invocationId: `fresh-approval-${channel}-invocation`,
         channel, identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule, workflowId: 'workflow', taskId: 'task',
         stepId: 'step', planRevision: 1, originSessionId: sessionId, createdAt: 10, expiresAt: Date.now() + 60_000 }).todo
-      const intents = createSecurityActionIntentStore(db)
+      const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
       intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
         workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
       intents.linkTodo(todo.invocationId, todo.todoId)
@@ -65,7 +64,7 @@ describe('deferred resume request boundary', () => {
       authorizationEpoch: 3, rule: { ruleId: 'write', factsHash: 'a'.repeat(64) }, workflowId: 'workflow', taskId: 'task',
       stepId: 'step', planRevision: 1, originSessionId: sessionId, createdAt: 10, expiresAt: Date.now() + 60_000
     }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
     intents.linkTodo(todo.invocationId, todo.todoId)
@@ -95,7 +94,7 @@ describe('deferred resume request boundary', () => {
     const sessionId = createSession(db, { name: 'resume-request-concurrent' }).id
     const todoStore = createDeferredTodoStore(db)
     const envelopeStore = createDeferredEnvelopeStore(db)
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     const rule = { ruleId: 'write', factsHash: 'b'.repeat(64) }
     for (const suffix of ['a', 'b']) {
       const todo = todoStore.create({
@@ -154,7 +153,7 @@ describe('deferred resume request boundary', () => {
     const todo = todoStore.create({ todoId: 'atomic-todo', invocationId: 'atomic-invocation', channel: 'wechat', identityKey: 'identity',
       ownerId: 'owner', authorizationEpoch: 3, rule: { ruleId: 'write', factsHash: 'c'.repeat(64) }, workflowId: 'workflow', taskId: 'task',
       stepId: 'step', planRevision: 1, originSessionId: sessionId, createdAt: 10, expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: 1 })
     intents.linkTodo(todo.invocationId, todo.todoId)
@@ -188,7 +187,7 @@ describe('deferred resume request boundary', () => {
     const todo = todoStore.create({ todoId: 'policy-fence-todo', invocationId: 'policy-fence-invocation', channel: 'wechat',
       identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule, workflowId: 'workflow', taskId: 'task', stepId: 'step',
       planRevision: 1, originSessionId: sessionId, createdAt: 10, expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
     intents.linkTodo(todo.invocationId, todo.todoId)
@@ -225,7 +224,7 @@ describe('deferred resume request boundary', () => {
     const todo = todoStore.create({ todoId: 'missing-policy-fence-todo', invocationId: 'missing-policy-fence-invocation', channel: 'wechat',
       identityKey: 'identity', ownerId: 'owner', authorizationEpoch: 3, rule, workflowId: 'workflow', taskId: 'task', stepId: 'step',
       planRevision: 1, originSessionId: sessionId, createdAt: 10, expiresAt: Date.now() + 60_000 }).todo
-    const intents = createSecurityActionIntentStore(db)
+    const intents = (() => { const _ts = createDeferredTodoStore(db); return { prepare: () => undefined, linkTodo: () => undefined, commitCheckpoint: (inv: string, cp: { checkpointId: string; workflowRevision: number }, now?: number) => _ts.setCheckpoint(inv, cp, now), get: (inv: string) => { const t = _ts.findByInvocation(inv); return t ? { ...t, state: t.checkpointId ? "checkpoint_committed" : "todo_linked" } : null }, authorizeResume: (inv: string) => _ts.authorizeResume(inv) } })()
     intents.prepare({ invocationId: todo.invocationId, envelopeInvocationId: todo.invocationId, sessionId,
       workflowId: todo.workflowId, taskId: todo.taskId, stepId: todo.stepId, planRevision: todo.planRevision })
     intents.linkTodo(todo.invocationId, todo.todoId)

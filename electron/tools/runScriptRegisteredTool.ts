@@ -1,7 +1,6 @@
 import { definePlannedTool, type RegisteredTool, type ToolExecutionContext } from './plannedToolRegistry'
 import type { ToolExecutionContext as RuntimeExecutionContext, ToolExecutor, ToolExecutorResult } from './types'
 import { buildScriptExecutionEnv, stableScriptMaterialDigest, stableScriptMaterialSerialize } from '../processOutputEncoding'
-import { hasStaticNetworkReviewCandidate } from '../confirmation/extractors/scriptAnalysisExtractor'
 
 type ScriptSettings = Readonly<{
   workDir: string
@@ -61,10 +60,10 @@ export function createRunScriptRegisteredTool(executor: ToolExecutor): Registere
     plan: async (input, planning) => {
       const runtime = planning.executionContext as RuntimeExecutionContext | undefined
       if (!runtime) throw new Error('RUN_SCRIPT_RUNTIME_CONTEXT_REQUIRED')
-      const networkReviewCandidate = (input.language === undefined || input.language === 'python') && typeof input.code === 'string' && hasStaticNetworkReviewCandidate(input.code)
-      const environment = networkReviewCandidate ? scriptEnvironment(runtime, true) : undefined
-      const environmentDigest = environment ? stableScriptMaterialDigest(environment) : undefined
-      return { input: structuredClone(input), settings: scriptSettings(runtime), ...(environment ? { environment } : {}), environmentDigest, networkReviewCandidate }
+      const networkReviewCandidate = false
+      const environment = undefined
+      const environmentDigest = undefined
+      return { input: structuredClone(input), settings: scriptSettings(runtime), environmentDigest, networkReviewCandidate }
     },
     validate: (prepared, execution) => {
       if (stableScriptMaterialSerialize(scriptSettings(runtimeContext(execution))) !== stableScriptMaterialSerialize(prepared.settings)) {

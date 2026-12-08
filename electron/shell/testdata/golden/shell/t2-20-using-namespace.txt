@@ -1,2 +1,0 @@
-using namespace System.IO
-[File]::Exists("a")

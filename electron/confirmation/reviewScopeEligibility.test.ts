@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { WritePathFact } from './extractors/writePathFacts'
+import type { WritePathFact } from '../pathSecurity'
 import { isReviewScopeWriteEligible, projectReviewScopeEditResult, REVIEW_SCOPE_SCRIPT_EXTENSIONS } from './reviewScopeEligibility'
 
 const dirs: string[] = []

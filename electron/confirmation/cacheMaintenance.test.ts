@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { getDbConnection, openSqliteDatabase } from '../database'
 import type { AppDatabase } from '../database'
 import { SqliteDecisionCache } from './sqliteDecisionCache'
-import { runStartupCacheCleanup, clearSessionScope } from './cacheMaintenance'
+import { runStartupCacheCleanup, clearSessionScope } from './auditedDecisionCache'
 import type { CacheKey } from '../../src/shared/confirmation/types'
 
 const dbs: AppDatabase[] = []

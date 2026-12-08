@@ -1,8 +1,0 @@
-{
-  "id": "b42-dict-wraps-eval-value",
-  "group": "previously-failed",
-  "patternIds": [
-    "B9"
-  ],
-  "coverage": "complete"
-}

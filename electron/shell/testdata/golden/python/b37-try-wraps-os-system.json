@@ -1,8 +1,0 @@
-{
-  "id": "b37-try-wraps-os-system",
-  "group": "previously-failed",
-  "patternIds": [
-    "A1"
-  ],
-  "coverage": "complete"
-}

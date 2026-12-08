@@ -1,8 +1,0 @@
-{
-  "id": "b41-fstring-wraps-network-arg",
-  "group": "previously-failed",
-  "patternIds": [
-    "A1"
-  ],
-  "coverage": "complete"
-}

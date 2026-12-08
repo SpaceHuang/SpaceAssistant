@@ -97,8 +97,11 @@ describe('工具调用可靠性护栏（grep 断言）', () => {
 
   it('护栏 13（B3）：审批收束指令为三态（两态表述不得回潮）', () => {
     const agent = read('electron/confirmation/approvalAgent.ts')
+    const renderer = read('electron/confirmation/approvalClueRenderer.ts')
     expect(agent).not.toContain('给出两态 JSON 结论')
-    expect(agent).toContain('三态 JSON 结论')
+    expect(renderer).not.toContain('给出两态 JSON 结论')
+    // 收束指令随 clue 渲染迁移到 approvalClueRenderer（裁决解析仍在 approvalAgent）。
+    expect(renderer).toContain('三态 JSON 结论')
   })
 
   it('护栏 14（F3）：contract-violation 告警只对 I0–I4（I5 不落日志）+ SCRIPT_*/LARK_* 码已闭合', () => {
@@ -121,8 +124,9 @@ describe('工具调用可靠性护栏（grep 断言）', () => {
   it('护栏 16（E1/E2）：MCP 入参摘要递归脱敏 + 审批渲染消费', () => {
     const ext = read('electron/confirmation/extractors/mcpPayloadExtractor.ts')
     expect(ext).toContain('redactDeep')
-    const agent = read('electron/confirmation/approvalAgent.ts')
-    expect(agent).toContain('[入参摘要（脱敏后）]')
+    // 入参摘要证据行随 clue 渲染迁移到 approvalClueRenderer。
+    const renderer = read('electron/confirmation/approvalClueRenderer.ts')
+    expect(renderer).toContain('[入参摘要（脱敏后）]')
   })
 
   it('护栏 17（N1）：B1 端到端用例的缓存 mock 必须是真实 DecisionCacheEntry 形态（decision: allow）', () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { PermitBinding } from '../../packages/agent-sdk/src/safetyPermit'
+import type { PermitBinding } from '../../packages/agent-sdk/src/executionPermit'
 import type { PreparedInvocation } from './plannedToolRegistry'
 
 export type PreparedBindingContext = Readonly<{

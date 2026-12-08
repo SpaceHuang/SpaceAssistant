@@ -1,8 +1,0 @@
-{
-  "id": "b15-async-def",
-  "group": "previously-failed",
-  "patternIds": [
-    "B4"
-  ],
-  "coverage": "complete"
-}

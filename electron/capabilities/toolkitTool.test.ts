@@ -4,13 +4,12 @@ import type { CapabilityDescriptor } from './types'
 import { CapabilityRegistry } from './registry'
 import { createToolkitFindExecutor, createToolkitCallExecutor, buildCapabilityContext } from './toolkitTool'
 import { createToolkitCallTool, createToolkitFindTool } from './toolkitTool'
-import { executeRegisteredTool } from '../tools/toolInvocationCoordinator'
+import { runRegisteredToolTest } from '../testSupport/runRegisteredToolTest'
 import type { ToolExecutorResult } from '../tools/types'
 import { ModelProviderRegistry, type StreamChunk } from '../../packages/agent-sdk/src/model'
 import { CapabilityRegistry as AgentCapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { runAgentTurn } from '../../packages/agent-sdk/src/turn'
 import { MemoryHistory } from '../../packages/agent-sdk/src/history'
 import { TypedToolRegistry } from '../tools/plannedToolRegistry'
@@ -174,7 +173,7 @@ describe('toolkit prepared registrations', () => {
       sendProgress: () => undefined, signal: new AbortController().signal,
       fileStateCache: new Map(), toolsConfig: {} as never, lane: 'desktop'
     } as unknown as import('../tools/types').ToolExecutionContext
-    await expect(executeRegisteredTool(createToolkitCallTool(localRegistry), { id: 'env.bound', params: {} }, {
+    await expect(runRegisteredToolTest(createToolkitCallTool(localRegistry), { id: 'env.bound', params: {} }, {
       requestId: 'r1', toolUseId: 'u1', signal: runtime.signal, executionContext: runtime
     }, {
       confirm: async () => { runtime.lane = 'wechat'; return true },
@@ -192,7 +191,7 @@ describe('toolkit prepared registrations', () => {
       sendProgress: () => undefined, signal: new AbortController().signal,
       fileStateCache: new Map(), toolsConfig: {} as never, lane: 'desktop', toolUserConfirmed: true
     } as unknown as import('../tools/types').ToolExecutionContext
-    await expect(executeRegisteredTool(createToolkitCallTool(localRegistry), { id: 'env.bound', params: {} }, {
+    await expect(runRegisteredToolTest(createToolkitCallTool(localRegistry), { id: 'env.bound', params: {} }, {
       requestId: 'r1', toolUseId: 'u1', signal: runtime.signal, executionContext: runtime
     }, {
       confirm: async () => true,
@@ -210,7 +209,7 @@ describe('toolkit prepared registrations', () => {
       sendProgress: () => undefined, signal: new AbortController().signal,
       fileStateCache: new Map(), toolsConfig: {} as never, lane: 'desktop', toolUserConfirmed: false
     } as unknown as import('../tools/types').ToolExecutionContext
-    await expect(executeRegisteredTool(createToolkitCallTool(localRegistry), { id: 'action.confirmed-context', params: {} }, {
+    await expect(runRegisteredToolTest(createToolkitCallTool(localRegistry), { id: 'action.confirmed-context', params: {} }, {
       requestId: 'r-confirmed', toolUseId: 'u-confirmed', signal: runtime.signal, executionContext: runtime
     }, {
       confirm: async () => { runtime.toolUserConfirmed = true; return true },
@@ -234,11 +233,9 @@ describe('toolkit prepared registrations', () => {
     typed.register(createToolkitCallTool(capabilityRegistry))
     const revocations = new ToolRevocationRegistry()
     revocations.registerToolRevocationRequest('toolkit-revoke-request', 'desktop', 'toolkit-revoke-turn')
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
+    const permits = new InMemoryExecutionPermitStore()
     const tools = createRegisteredAgentTurnTools({
-      requestId: 'toolkit-revoke-request', turnId: 'toolkit-revoke-turn', registry: typed, permits, admission,
-      toolRevocations: revocations,
+      requestId: 'toolkit-revoke-request', turnId: 'toolkit-revoke-turn', registry: typed, permits, toolRevocations: revocations,
       createExecutionContext: () => ({
         workDir: '/work', userDataDir: '/user', sessionId: 'session', requestId: 'toolkit-revoke-request',
         sendProgress: () => undefined, signal: new AbortController().signal, fileStateCache: new Map(),
@@ -278,7 +275,7 @@ describe('toolkit prepared registrations', () => {
       expect(sideEffectCompleted).toBe(false)
       releaseHandler()
       await vi.waitFor(() => expect(sideEffectCompleted).toBe(true))
-      expect(admission.activeLeaseCount('toolkit-revoke-request')).toBe(0)
+      expect(permits.activeLeaseCount('toolkit-revoke-request')).toBe(0)
     } finally {
       releaseHandler()
     }

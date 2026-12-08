@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+﻿import { describe, expect, it, vi } from 'vitest'
 import { channelFor, DesktopChannel, ImRequestChannel, DenyChannel, resolveConfirmChannel, selectConfirmationAnswerer } from './channels'
 import type { AuditSink } from './channels'
 import { ImChannel } from './imChannel'
-import { createImChannelForTest } from './imChannelTestUtils'
+import { createImChannelForTest } from '../testSupport/imChannelTestUtils'
 import type { ConfirmAnswererMap, ConfirmRequest, SecurityAuditEvent } from '../../src/shared/confirmation/types'
 
 function req(overrides: Partial<ConfirmRequest> = {}): ConfirmRequest {

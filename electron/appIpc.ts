@@ -17,6 +17,7 @@ import { registerSecurityIpc } from './ipc/securityIpc'
 import { registerSessionIpc } from './ipc/sessionIpc'
 import { registerStorageMaintenanceIpc } from './ipc/storageMaintenanceIpc'
 import { registerPolicyIpc } from './ipc/policyIpc'
+import { makePushExposureToolsChanged } from './ipc/ipcShared'
 import { StorageProfileCoordinator } from './storageProfile/storageProfileCoordinator'
 import { runStorageProfileWorker } from './storageProfile/storageProfileWorkerClient'
 import type { SessionStorage } from './sessionStorage/host/ports'
@@ -73,7 +74,10 @@ export function registerAppIpcHandlers(ipcMain: IpcMain, ctx: AppIpcContext): St
   registerFileIpc(ipcMain, context)
   registerSearchIpc(ipcMain, context)
   registerConfigIpc(ipcMain, context)
-  registerPolicyIpc(ipcMain, context.db)
+  const pushExposureToolsChanged = makePushExposureToolsChanged(context)
+  registerPolicyIpc(ipcMain, context.db, {
+    onPolicyChanged: (lane) => pushExposureToolsChanged(lane)
+  })
   registerSecurityIpc(ipcMain, context)
   registerMcpIpcHandlers(ipcMain, context)
   return storageProfileCoordinator

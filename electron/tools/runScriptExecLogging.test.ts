@@ -7,8 +7,8 @@ import { ConfirmIdSpace } from '../remote/confirmId'
 import { ChatCancelRegistry } from '../chatCancelRegistry'
 import { ToolRevocationRegistry } from '../toolRevocationRegistry'
 import { McpConcurrencyGate } from '../mcp/mcpToolExecutor'
-import { executeRegisteredTool } from './toolInvocationCoordinator'
 import { spawnSync } from 'node:child_process'
+import type { RegisteredTool, ToolExecutionContext as PlannedExecutionContext } from './plannedToolRegistry'
 
 vi.mock('../agentLogger/agentLogger', () => ({
   logAgentEvent: vi.fn(),
@@ -52,16 +52,20 @@ function ctx() {
   } as never
 }
 
-async function executeRunScriptViaCoordinator(input: Record<string, unknown>) {
+async function executeRunScriptTool(input: Record<string, unknown>) {
   const runtimeContext = ctx()
   const registered = getRegisteredTool('run_script')
   if (!registered) throw new Error('run_script registered adapter missing')
-  return executeRegisteredTool(registered, input, {
+  const handle = await (registered as RegisteredTool).begin(input, {
     requestId: 'r', toolUseId: 't', signal: runtimeContext.signal, executionContext: runtimeContext
-  }, {
-    confirm: async () => true,
-    dispatch: async (_handle, _context, execute) => execute(runtimeContext.signal)
   })
+  const execution: PlannedExecutionContext = { requestId: 'r', toolUseId: 't', signal: runtimeContext.signal, runtimeContext }
+  handle.awaitConfirmation()
+  handle.confirm()
+  handle.beginValidation()
+  await handle.validatePrepared(execution)
+  handle.finishValidation()
+  return handle.execute(execution)
 }
 
 setDefaultAgentRuntime(
@@ -77,7 +81,7 @@ setDefaultAgentRuntime(
 describe.skipIf(!pythonInterpreter)('run_script 执行期事件（P0-D3 组 1）', () => {
   it('成功执行后落 script.exec.start / spawned / finish，字段与 shell.exec.* 对齐', async () => {
     vi.mocked(logAgentEvent).mockClear()
-    const result = await executeRunScriptViaCoordinator({ code: 'print("ok")' })
+    const result = await executeRunScriptTool({ code: 'print("ok")' })
     expect(result.success).toBe(true)
     const processId = (result as { data?: { managedProcessId?: string } }).data?.managedProcessId
     expect(processId).toMatch(/^mp_/)
@@ -114,7 +118,7 @@ describe.skipIf(!pythonInterpreter)('run_script 执行期事件（P0-D3 组 1）
 
   it('失败执行：finish 标注 exitCode/success=false，stdout/stderr 只留字节口径', async () => {
     vi.mocked(logAgentEvent).mockClear()
-    const result = await executeRunScriptViaCoordinator({ code: "import sys; print('bad', file=sys.stderr); raise SystemExit(3)" })
+    const result = await executeRunScriptTool({ code: "import sys; print('bad', file=sys.stderr); raise SystemExit(3)" })
     expect(result.success).toBe(false)
 
     const finish = vi.mocked(logAgentEvent).mock.calls.find(([, event]) => event === 'script.exec.finish')?.[2] as Record<string, unknown>

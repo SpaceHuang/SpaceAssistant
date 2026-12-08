@@ -1,5 +1,5 @@
 import { collectModelAttempt, InvalidModelStreamError, ModelRouteChangedError, ModelStreamIdleTimeoutError, snapshotPreparedModelCall, type CanonicalContentBlock, type CanonicalModelMessage, type CanonicalToolCall, type CollectedModelStream, type ModelProvider, type ModelProviderRegistry, type PreparedModelCall, type StreamChunk } from './model'
-import type { PermitBinding } from './safetyPermit'
+import type { PermitBinding } from './executionPermit'
 import { type SafetyDenyReason, type SafetyGatePort } from './safetyGate'
 import { ToolExecutionAfterDispatchError, ToolExecutionRejectedError, type PermitBoundToolExecutionPort } from './toolExecutionPort'
 import { createHash } from 'node:crypto'

@@ -1,11 +1,13 @@
 import type { AppDatabase } from '../database/sqliteStore'
 import { getDbConnection } from '../database/sqliteStore'
 import type { createDeferredTodoStore } from '../confirmation/deferredTodoStore'
-import type { createSecurityActionIntentStore } from '../confirmation/securityActionIntentStore'
 import { buildDeferredApprovalNotification, type DeferredApprovalNotificationDto } from './deferredApprovalNotification'
 
 type TodoStore = ReturnType<typeof createDeferredTodoStore>
-type IntentStore = ReturnType<typeof createSecurityActionIntentStore>
+type IntentStore = {
+  get(invocationId: string): { todoId?: string | null } | null
+  authorizeResume(invocationId: string): boolean
+}
 type SendInput = {
   todoId: string
   invocationId: string
@@ -27,7 +29,7 @@ type SendInput = {
 export function createDeferredApprovalNotificationSender(input: {
   db: AppDatabase
   todoStore: TodoStore
-  intentStore: IntentStore
+  intentStore?: IntentStore
   adapter: { send(dto: DeferredApprovalNotificationDto): Promise<unknown> }
   audit(event: { kind: 'deferred-approval-notification'; state: 'delivery_failed' | 'delivered'; todoId: string; invocationId: string; notificationVersion: number }): void
 }) {
@@ -35,8 +37,15 @@ export function createDeferredApprovalNotificationSender(input: {
   const reviewed = new Map<string, { contentKey: string; dto: DeferredApprovalNotificationDto }>()
   return {
     async send(request: SendInput): Promise<{ status: 'not_ready' | 'invalidated' | 'delivery_pending' | 'delivered' }> {
-      const intent = input.intentStore.get(request.invocationId)
-      if (!intent || intent.todoId !== request.todoId || !input.intentStore.authorizeResume(request.invocationId)) return { status: 'not_ready' }
+      if (input.intentStore) {
+        const intent = input.intentStore.get(request.invocationId)
+        if (!intent || intent.todoId !== request.todoId || !input.intentStore.authorizeResume(request.invocationId)) return { status: 'not_ready' }
+      } else {
+        const todo = input.todoStore.findByInvocation(request.invocationId)
+        if (!todo || todo.todoId !== request.todoId || !todo.checkpointId || (todo.status !== 'pending' && todo.status !== 'dispatching')) {
+          return { status: 'not_ready' }
+        }
+      }
       const scopedTodo = input.todoStore.get(request.todoId, {
         channel: request.channel, identityKey: request.identityKey, ownerId: request.ownerId,
         authorizationEpoch: request.authorizationEpoch,

@@ -1,9 +1,0 @@
-{
-  "id": "b20-subscript-write",
-  "group": "previously-failed",
-  "patternIds": [],
-  "coverage": "partial",
-  "uncertaintyKinds": [
-    "implicit-call-unresolved"
-  ]
-}

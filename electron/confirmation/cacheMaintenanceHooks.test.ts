@@ -5,7 +5,7 @@ import { SqliteDecisionCache } from './sqliteDecisionCache'
 import {
   clearDecisionCacheOnSessionDelete,
   runStartupDecisionCacheCleanup
-} from './cacheMaintenanceHooks'
+} from './auditedDecisionCache'
 import type { CacheKey } from '../../src/shared/confirmation/types'
 
 const dbs: AppDatabase[] = []

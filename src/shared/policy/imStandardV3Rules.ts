@@ -13,11 +13,6 @@ export const IM_STANDARD_V3_LOCKED_RULES: PolicyRule[] = [
     denyClass: 'forbidden', action: 'deny', locked: true, reason: 'Incomplete prepared Git query materials cannot be reviewed'
   },
   {
-    id: 'im-script-review-materials-incomplete-deny', when: 'invocation',
-    match: { lane: ['wechat', 'feishu'], toolName: 'run_script', signals: ['im-script-network-review-candidate:complete', 'approval-review-materials:incomplete'] },
-    denyClass: 'forbidden', action: 'deny', locked: true, reason: 'Incomplete static network script materials cannot be reviewed'
-  },
-  {
     id: 'im-wechat-attachment-review-materials-incomplete-deny', when: 'invocation',
     match: { lane: ['wechat'], toolName: 'wechat_reply', signals: ['wechat-media-target:outside-workdir', 'wechat-media-review-materials:complete', 'approval-review-materials:incomplete'] },
     denyClass: 'forbidden', action: 'deny', locked: true, reason: 'Incomplete external WeChat attachment materials cannot be reviewed'

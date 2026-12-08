@@ -1,8 +1,0 @@
-{
-  "id": "a42-danger-in-for-if",
-  "group": "previously-failed",
-  "patternIds": [
-    "A1"
-  ],
-  "coverage": "complete"
-}

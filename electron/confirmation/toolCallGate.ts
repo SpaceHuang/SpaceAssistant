@@ -6,11 +6,11 @@ import path from 'node:path'
 import { decide, ruleMatchesInvocation } from '../../src/shared/policy/policyEngine'
 import { createImAttachmentFacts } from '../../src/shared/confirmation/imAttachmentFacts'
 import { createInvocationExtractorVersion } from '../../src/shared/confirmation/extractorVersion'
-import type { PolicyRule } from '../../src/shared/confirmation/types'
+import {
+  SCRIPT_AUTO_REVIEW_MAX_BYTES,
+  type PolicyRule
+} from '../../src/shared/confirmation/types'
 import { resolveImPolicyFloorForVersion, validatePolicyRulesFloor } from '../../src/shared/policy/policyFloor'
-import { extractScriptSignals } from './extractors/scriptAnalysisExtractor'
-import { parsePythonModule, ScriptParseUnavailableError } from '../shell/scriptContentSecurity'
-import { IrCoverageError, type IrModule } from '../shell/scriptIr/types'
 import { getBuiltinToolMetadata } from '../../src/shared/builtinToolMetadata'
 import type {
   AutoApproveFallback,
@@ -21,9 +21,9 @@ import type {
   WeChatConfig,
   WikiConfig
 } from '../../src/shared/domainTypes'
-import type {
-  AuditSink
-} from './channels'
+import type { AuditSink } from './audit'
+import type { ExecutionSandboxProvider } from '../../src/shared/security/sandboxProvider'
+import { defaultUnsandboxedHostProvider } from '../runtime/unsandboxedHostProvider'
 import type {
   ContentFacts,
   Decision,
@@ -42,18 +42,37 @@ import { getGrepExecutionProfile } from '../tools/grepExecutionProfile'
 import { normalizeGrepArgs } from '../tools/grepArgs'
 import { WIKI_VOCABULARY_PREFIX } from '../../src/shared/wikiConstants'
 import { hasUnsupportedV1ReadTarget, runExtractors, runExtractorsWithReadPathFact } from './extractors/runExtractors'
-import { probeReadPathFact, ReadPathProbeError, type ReadPathFact } from './extractors/readPathFacts'
+import {
+  classifyWriteTargetScope,
+  getEffectiveSensitivePrefixes,
+  probeReadPathFact,
+  probeWritePathFact,
+  ReadPathProbeError,
+  resolveSafeWorkDirPath,
+  WritePathProbeError,
+  type ApprovedPathScope,
+  type ReadPathFact,
+  type ReadTargetKind,
+  type WritePathFact
+} from '../pathSecurity'
 import { probeFeishuMediaTarget, type FeishuMediaTargetFact } from './extractors/feishuMediaFacts'
-import { classifyWriteTargetScope, probeWritePathFact, WritePathProbeError, type WritePathFact } from './extractors/writePathFacts'
 import { extractPathField } from '../toolPathField'
-import { resolveSafeWorkDirPath } from '../pathSecurity'
-import { buildReadExecutionPermit, readInputDigest, type ReadExecutionPermit, type ReadPermitScope } from './readExecutionPermit'
-import type { WriteExecutionPermit } from './writeExecutionPermit'
-import { readConfirmationRegistry, type ReadConfirmationRegistry } from './readConfirmationRegistry'
-import { validateDesktopReadV1 } from '../../src/shared/policy/readPolicyV1'
+import type { PathZone } from '../../src/shared/confirmation/types'
+
+function validateDesktopReadV1(input: { facts: ContentFacts; context: ExecutionContext; zone?: PathZone; targetKind?: ReadTargetKind; hasExplicitPath: boolean; hasUnsupportedPattern?: boolean }): Decision | undefined {
+  const { facts, context } = input
+  if (context.lane !== 'desktop' || !['read_file', 'grep'].includes(facts.toolName)) return { type: 'deny', ruleId: 'read-v1-scope-deny', reason: '读取工具不在 V1 desktop 范围内', disposition: 'forbidden', cause: 'read-v1-scope-deny' }
+  if (!input.hasExplicitPath || !input.zone || !input.targetKind) return { type: 'deny', ruleId: 'read-v1-facts-missing', reason: '读取目标事实缺失', disposition: 'forbidden', cause: 'read-v1-facts-missing' }
+  if (input.hasUnsupportedPattern) return { type: 'deny', ruleId: 'read-path-pattern-unsupported', reason: '读取目标不支持通配路径或多路径输入', disposition: 'forbidden', cause: 'read-path-pattern-unsupported' }
+  const allowed: ReadTargetKind[] = facts.toolName === 'grep'
+    ? ['file', 'directory', 'symlink', 'missing']
+    : ['file', 'symlink', 'missing']
+  if (!allowed.includes(input.targetKind)) return { type: 'deny', ruleId: 'read-v1-target-unsupported', reason: '读取目标类型不支持该工具（read_file 仅文件；grep 支持文件与目录）', disposition: 'forbidden', cause: 'read-v1-target-unsupported' }
+  return undefined
+}
 import type { SessionDirectoryGrantRecord } from '../../src/shared/sessionDirectoryGrant'
 import { matchSessionDirectoryGrant } from './sessionDirectoryGrantMatcher'
-import { DEFAULT_USER_CONFIRMATION_TIMEOUT_MS } from './confirmationTimeout'
+import { DEFAULT_USER_CONFIRMATION_TIMEOUT_MS } from './channels'
 import { SYSTEM_INVARIANT_ID_BY_GATE_RULE } from '../../src/shared/security/systemInvariantIds'
 import type { AutomationRunOutputScope, TargetBinding } from '../../src/shared/automationTaskTypes'
 import { matchesAutomationRunOutputWriteTarget, matchesBoundOutputWriteTarget } from '../butler/taskOutputDirectory'
@@ -96,10 +115,7 @@ function isWikiRawSignalTarget(args: { workDir: string; userDataDir: string; wik
   return classifyWikiPath(args.workDir, wikiConfig, vocabulary) === 'raw'
 }
 import { precheckRunShellTool } from '../shell/shellToolLoopHelpers'
-import { analyzeShellCommand } from '../shell/analyzeShellCommand'
-import { classifyShellCommandEffect } from './extractors/shellEffectFacts'
-import { extractScriptPathFacts, type ScriptPathFacts } from './extractors/scriptPathFacts'
-import { getEffectiveSensitivePrefixes } from '../shell/shellSensitivePaths'
+import { classifyShellCommand, extractShellPathTokens, type ShellQuickClassification } from '../shell/shellQuickClassifier'
 import { matchAutomationGrepPermission, matchAutomationMcpPermission, matchAutomationScriptPermission, resolveAutomationShellWorkingDirectory } from '../butler/automationTaskPermissionMatch'
 import { evaluateFileToolAutoApproval } from '../tools/writeFileAutoApproval'
 import { extractHostname } from '../browser/urlSecurity'
@@ -114,7 +130,7 @@ import {
 } from '../remote/remoteToolPolicy'
 import { AuditedDecisionCache } from './auditedDecisionCache'
 import { getSecurityAuditLog } from './audit'
-import { auditFactId } from './auditFactId'
+import { auditFactId } from './audit'
 import { effectiveActionFor, type PolicyPackage } from '../../src/shared/policy/policyPackages'
 import { createPolicyDecision, selectPolicyDependencyRules } from '../../src/shared/policy/policyDecision'
 import type { ShellAnalysisResult } from '../shell/shellTypes'
@@ -248,13 +264,14 @@ export interface ToolCallGateArgs {
   requestId?: string
   invocationId?: string
   toolUseId?: string
-  readConfirmationRegistry?: ReadConfirmationRegistry
   /** Recheck-only mode forbids confirmation registration and trusted-command writes. */
   phase?: 'initial' | 'recheck'
   /** SDK host tells the evaluator a matching request was approved; SafetyPolicy still verifies rule/facts identity. */
   previouslyConfirmed?: boolean
   /** Allow the Hosted safety adapter to re-run the side-effect-free desktop file fast-track on recheck. */
   evaluateFastTrackOnRecheck?: boolean
+  /** Host-injected execution sandbox provider; toolInput cannot forge this. */
+  sandboxProvider?: ExecutionSandboxProvider
 }
 
 /** Build one invocation-scoped gate request; identity, canonical input and phase cannot drift apart. */
@@ -284,8 +301,8 @@ export interface ToolCallGateResult {
   factsSnapshot?: import('../../src/shared/confirmation/invocationFactsSnapshot').InvocationFactsSnapshot
   approvedFactIds: Array<{ factId: string; decisionRuleId: string }>
   readTargetMapping?: Array<{ factId: string; decisionRuleId: string }>
-  readExecutionPermit?: ReadExecutionPermit
-  readPathFact?: import('./extractors/readPathFacts').ReadPathFact
+  approvedPathScope?: ApprovedPathScope
+  readPathFact?: ReadPathFact
   wechatMediaPathFact?: ReadPathFact
   feishuMediaFact?: FeishuMediaTargetFact
   writePathFact?: WritePathFact
@@ -297,7 +314,6 @@ export interface ToolCallGateResult {
   automationOutputBinding?: { binding: Extract<TargetBinding, { kind: 'output' }>; runOutputDir: string }
   /** Host-issued result-directory grant attestation; consumed by the execution permit final-check. */
   automationOutputScope?: AutomationRunOutputScope
-  writeExecutionPermit?: WriteExecutionPermit
   /** Host prepared execution plan projection for bounded Git-query approvals. */
   preparedShellReview?: { command: string; cwd: string; timeoutSeconds: number; shell: string; environmentKeys: string[]; environmentFingerprint: string; planDigest: string; behaviorCoverage: 'complete' | 'partial' }
   /** run_shell 预检通过时的结构化结果（供日志/确认卡片 hints）。 */
@@ -317,17 +333,8 @@ export interface ToolCallGateResult {
   fileAutoApproved?: boolean
   /** MCP 条目回传（确认卡片载荷）。 */
   mcpEntry?: McpToolSnapshotEntry
-  /** run_script 路径分析未覆盖时的用户提示。 */
-  scriptPathHint?: string
   /** R2：结构化诊断（deny / require-confirm 与 decision 成对出现；auto-allow 不产）。 */
   diagnostics?: SafetyDiagnostics
-}
-
-function buildScriptPathHint(unknownReason: 'dynamic-execution' | 'unmodeled-call' | null | undefined, evidence: ReadonlyArray<{ call: string; reason: 'dynamic-execution' | 'unmodeled-call' }>, declaration?: 'workdir-readonly'): string {
-  const names = evidence.map((item) => item.call)
-  const prefix = unknownReason === 'dynamic-execution' ? CONFIRMATION_LABELS.scriptDynamicExecutionHintPrefix : CONFIRMATION_LABELS.scriptPathUnknownHintPrefix
-  const body = names.length ? names.join('、') : CONFIRMATION_LABELS.scriptPathUnknownHintFallback
-  return `${prefix}${body}${declaration ? `；${CONFIRMATION_LABELS.scriptDeclarationHint}` : ''}`
 }
 
 function laneOf(remoteContext: RemoteContext | undefined, explicitLane?: ExecutionLane): ExecutionLane {
@@ -435,18 +442,15 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     return result
   }
 
-  // ===== 前置 validator：run_shell 预检（deny 短路，不进引擎）=====
+  // ===== 前置 validator：run_shell 轻量分类与路径探测 =====
   let shellLegacyAutoAllowEligible = false
-  let shellAnalysis: ShellAnalysisResult | undefined
+  let shellClassification: ShellQuickClassification | undefined
   let shellPathSignals: import('../../src/shared/confirmation/types').FactSignal[] = []
   let shellPathProbeFailed = false
   if (args.toolName === 'run_shell') {
     const command = typeof args.toolInput.command === 'string' ? args.toolInput.command : ''
-    shellAnalysis = await analyzeShellCommand(args.workDir, command, process.platform, args.shellConfig, args.userDataDir)
-    const shellFacts = shellAnalysis.facts
-    if (!shellFacts || shellFacts.analysisCompleteness !== 'complete') shellPathProbeFailed = true
-    const pathLiterals = [...(shellFacts?.paths ?? []), ...(shellFacts?.redirects ?? []), ...shellAnalysis.pathVerdict.violations.map((v) => v.path ?? ''), ...(shellAnalysis.shellSecurityHints.scannedPaths ?? [])]
-      .filter((value): value is string => typeof value === 'string' && value.length > 0)
+    shellClassification = classifyShellCommand(command, process.platform)
+    const pathLiterals = extractShellPathTokens(command)
     const home = os.homedir()
     const uniquePaths = new Set<string>()
     for (const literal of pathLiterals) {
@@ -463,19 +467,9 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
         shellPathProbeFailed = true
       }
     }
-    if (shellAnalysis.shellSecurityHints.outsideWorkDirRisk) shellPathSignals.push({ kind: 'path-outside-heuristic', reason: 'command-may-touch-outside-workdir' })
-    shellPathSignals.push({ kind: 'command-effect', effect: classifyShellCommandEffect(command, shellAnalysis) })
-    const onlyGitQuery = shellFacts?.analysisCompleteness === 'complete' && shellFacts.operations.length === 1 &&
-      shellFacts.unresolved.length === 0 && (shellFacts.connectors?.length ?? 0) === 0 && (shellFacts.redirects?.length ?? 0) === 0 &&
-      shellFacts.operations[0]?.verb.toLowerCase().split(/[\\/]/).pop() === 'git'
-    if (onlyGitQuery) {
-      const gitArgs = shellFacts!.operations[0]!.args
-      const subcommandIndex = gitArgs.findIndex((arg) => !arg.startsWith('-'))
-      const subcommand = gitArgs[subcommandIndex]?.toLowerCase()
-      const options = gitArgs.filter((_, index) => index !== subcommandIndex)
-      if ((subcommand === 'status' || subcommand === 'log') && options.every((arg) => ['--short', '--oneline', '--decorate', '--no-color'].includes(arg))) {
-        shellPathSignals.push({ kind: 'im-shell-review-candidate', command: subcommand === 'status' ? 'git-status' : 'git-log' })
-      }
+    if (shellClassification.outsideWorkDirRisk) shellPathSignals.push({ kind: 'path-outside-heuristic', reason: 'command-may-touch-outside-workdir' })
+    if (shellClassification.isGitStatusOrLogRead) {
+      shellPathSignals.push({ kind: 'im-shell-review-candidate', command: shellClassification.isGitStatusOrLogRead })
     }
     if (shellPathProbeFailed) shellPathSignals.push({ kind: 'extraction-failed', reason: 'shell-path-facts-incomplete' })
     const precheck = await (args.runShellPrecheck ?? precheckRunShellTool)({
@@ -485,7 +479,7 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
       shellConfig: args.shellConfig,
       // Automation uses per-task approval, never desktop trusted-command state or its cache side effects.
       shellPrecheck: lane === 'automation' || args.phase === 'recheck' ? undefined : args.shellPrecheck,
-      analysis: shellAnalysis
+      classification: shellClassification
     })
     if (!precheck.ok) {
       result.shellPrecheckDeny = {
@@ -567,11 +561,15 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
   }
 
   const shellZones = shellPathSignals.flatMap((signal) => signal.kind === 'path-target' ? [signal.zone] : [])
-  const shellOutsideReadOnly = lane === 'desktop' && args.toolName === 'run_shell' && shellZones.length > 0 && shellZones.every((zone) => zone === 'outside-workdir') && shellPathSignals.some((signal) => signal.kind === 'command-effect' && signal.effect === 'read-only') && !shellPathProbeFailed && !shellPathSignals.some((signal) => signal.kind === 'path-outside-heuristic' || signal.kind === 'extraction-failed')
+  const shellOutsideReadOnly = lane === 'desktop' && args.toolName === 'run_shell' && shellZones.length > 0 && shellZones.every((zone) => zone === 'outside-workdir') && shellClassification?.commandEffect === 'read-only' && !shellPathProbeFailed && !shellPathSignals.some((signal) => signal.kind === 'path-outside-heuristic' || signal.kind === 'extraction-failed')
+  const shellReadOnlyAutoAllow = lane === 'desktop' && args.toolName === 'run_shell' && !args.runShellPrecheck &&
+    shellClassification?.disposition === 'read-only' && !shellPathProbeFailed &&
+    !shellPathSignals.some((signal) => signal.kind === 'path-target' && (signal.zone === 'sensitive-file' || signal.zone === 'system-dir')) &&
+    !shellPathSignals.some((signal) => signal.kind === 'path-outside-heuristic' || signal.kind === 'extraction-failed')
 
   // ===== 事实提取 =====
   let facts: ContentFacts
-  let readPathFact: import('./extractors/readPathFacts').ReadPathFact | undefined
+  let readPathFact: ReadPathFact | undefined
   let wechatMediaPathFact: ReadPathFact | undefined
   let reviewedAttachmentContent: { path: string; fileName: string; content: string; contentDigest: string; inspectionCoverage: 'complete' | 'partial'; evidenceKinds: readonly string[] } | undefined
   let feishuMediaFact: FeishuMediaTargetFact | undefined
@@ -670,90 +668,39 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
   } else if (args.toolName === 'run_script') {
     const code = typeof args.toolInput.code === 'string' ? args.toolInput.code : ''
     const requestedLanguage = typeof args.toolInput.language === 'string' ? args.toolInput.language : 'python'
-    const pythonLanguage = requestedLanguage === 'python'
-    let preParsedIr: IrModule | undefined
-    let scriptParseFailure: 'parse_error' | 'script-analysis-ir-uncovered' | 'script-parser-unavailable' | undefined
-    if (pythonLanguage) {
-      try {
-        preParsedIr = parsePythonModule(code)
-      } catch (error) {
-        const errorRecord = error && typeof error === 'object' ? error as { name?: string; reason?: string } : undefined
-        scriptParseFailure = errorRecord?.name === 'IrCoverageError' ? 'script-analysis-ir-uncovered'
-          : errorRecord?.name === 'ScriptParseUnavailableError' && errorRecord.reason === 'not_initialized' ? 'script-parser-unavailable'
-            : 'parse_error'
+    const language: 'python' | 'javascript' | 'typescript' | 'powershell' | 'unknown' =
+      requestedLanguage === 'python' || requestedLanguage === 'javascript' || requestedLanguage === 'typescript' || requestedLanguage === 'powershell'
+        ? requestedLanguage
+        : 'unknown'
+    const byteLength = Buffer.byteLength(code, 'utf8')
+    const oversize = byteLength > SCRIPT_AUTO_REVIEW_MAX_BYTES
+    const signals: FactSignal[] = [
+      oversize
+        ? { kind: 'script-oversize-for-auto-review', byteLength, maxBytes: SCRIPT_AUTO_REVIEW_MAX_BYTES }
+        : { kind: 'script-source', language, code, byteLength },
+      {
+        kind: 'script-path-extraction',
+        completeness: 'complete',
+        dynamicAccess: false,
+        dynamicKinds: [],
+        sourceEvidenceComplete: !oversize,
+        contentDigest: createHash('sha256').update(code, 'utf8').digest('hex'),
+        workdirDigest: createHash('sha256').update(path.resolve(args.workDir), 'utf8').digest('hex'),
+        parametersDigest: createHash('sha256').update(JSON.stringify({ ...args.toolInput, code }), 'utf8').digest('hex'),
+        environmentDigest: stableScriptMaterialDigest({ workDir: path.resolve(args.workDir), userDataDir: path.resolve(args.userDataDir), lane })
       }
-    }
-    const language: 'python' | 'javascript' | 'typescript' | 'powershell' | 'unknown' = requestedLanguage === 'python' || requestedLanguage === 'javascript' || requestedLanguage === 'typescript' || requestedLanguage === 'powershell'
-      ? requestedLanguage
-      : 'unknown'
-    const scriptPaths: ScriptPathFacts = pythonLanguage
-      ? preParsedIr ? extractScriptPathFacts(code, 'python', preParsedIr) : {
-        paths: [], completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution', dynamicKinds: ['path-analysis-unavailable'], unknownEvidence: []
-      }
-      : extractScriptPathFacts(code, language)
-    const pythonSignals = pythonLanguage ? extractScriptSignals(code, env, preParsedIr, scriptParseFailure) : undefined
-    const signals: FactSignal[] = pythonLanguage
-      ? pythonSignals!.signals
-      : [{ kind: 'script-language-analysis' as const, language: language === 'python' ? 'unknown' as const : language, status: 'unverified' as const }]
-    const networkReviewCandidate = signals.some((signal) => signal.kind === 'im-script-network-review-candidate' && signal.status === 'complete')
-    let scriptEnvironmentDigest: string | undefined
-    if (networkReviewCandidate) {
-      scriptEnvironmentDigest = stableScriptMaterialDigest(buildScriptExecutionEnv(process.env, lane, true))
-      signals.push({ kind: 'script-execution-environment', status: 'complete', digest: scriptEnvironmentDigest })
-      const scriptSettings = {
-        workDir: args.workDir, userDataDir: args.userDataDir, scriptTimeout: args.toolsConfig.scriptTimeout,
-        ...(args.toolsConfig.pythonPath !== undefined ? { pythonPath: args.toolsConfig.pythonPath } : {}),
-        ...(args.toolsConfig.scriptInterpreterPaths ? { scriptInterpreterPaths: args.toolsConfig.scriptInterpreterPaths } : {})
-      }
-      signals.push({ kind: 'script-execution-settings', status: 'complete', digest: stableScriptMaterialDigest(scriptSettings), interpreter: args.toolsConfig.pythonPath?.trim() || 'python' })
-    }
-    let summary = pythonLanguage
-      ? pythonSignals!.summary
-      : { text: `run_script ${language} 路径事实已提取；内容安全分析未认证` }
-    signals.push({
-      kind: 'script-path-extraction',
-      completeness: scriptPaths.completeness,
-      dynamicAccess: scriptPaths.dynamicAccess,
-      ...(scriptPaths.completeness === 'unknown'
-        ? { unknownReason: scriptPaths.unknownReason ?? 'dynamic-execution' }
-        : {}),
-      dynamicKinds: scriptPaths.dynamicKinds,
-      sourceEvidenceComplete: false,
-      contentDigest: createHash('sha256').update(code, 'utf8').digest('hex'),
-      workdirDigest: createHash('sha256').update(path.resolve(args.workDir), 'utf8').digest('hex'),
-      parametersDigest: createHash('sha256').update(JSON.stringify({ ...args.toolInput, code }), 'utf8').digest('hex'),
-      environmentDigest: stableScriptMaterialDigest({ workDir: path.resolve(args.workDir), userDataDir: path.resolve(args.userDataDir), lane, scriptEnvironmentDigest }),
-    })
-    let scriptPathHint: string | undefined
-    if (scriptPaths.completeness === 'unknown') {
-      scriptPathHint = buildScriptPathHint(scriptPaths.unknownReason, scriptPaths.unknownEvidence ?? [], scriptPaths.declaration)
-      summary = { ...summary, text: `${summary.text} ${scriptPathHint}` }
-    }
-    for (const rawPath of scriptPaths.paths) {
-      try {
-        const pathFact = await probeWritePathFact({ rawPath, workDir: args.workDir, workDirs: args.taskWorkDirs, userDataDir: args.userDataDir, homeDir: os.homedir(), customSensitivePrefixes: args.shellConfig?.customSensitivePrefixes ?? [] })
-        signals.push({ kind: 'path-target', path: pathFact.normalizedPath, zone: pathFact.zone })
-      } catch {
-        signals.push({ kind: 'extraction-failed', reason: 'script-path-probe-failed' })
-        signals.push({ kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true })
-      }
-    }
-    if (pythonLanguage && scriptPaths.declaration) {
-      const consistent = scriptPaths.dynamicAccess === false
-        && scriptPaths.completeness === 'complete'
-        && !signals.some((signal) => signal.kind === 'script-analysis' && signal.findings.length > 0)
-        && !signals.some((signal) => signal.kind === 'path-target' && signal.zone !== 'workdir-normal')
-        && !signals.some((signal) => signal.kind === 'extraction-failed')
-      signals.push({ kind: 'script-path-declaration', scope: scriptPaths.declaration, consistent })
-    }
+    ]
     facts = {
       toolName: 'run_script',
       actionClass: 'execute',
       baseRiskLevel: 'high',
       signals,
-      summary
+      summary: {
+        text: oversize
+          ? `run_script（${language}，${byteLength} 字节，超出 ${SCRIPT_AUTO_REVIEW_MAX_BYTES} 字节自动审核上限）`
+          : `run_script（${language}，${byteLength} 字节）`
+      }
     }
-    result.scriptPathHint = scriptPathHint
   } else if (args.toolName === 'write_file' || args.toolName === 'edit_file') {
     const descriptor = getBuiltinToolMetadata(args.toolName)
     const rawPath = extractPathField(args.toolInput)
@@ -1178,7 +1125,7 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
   }
   const reviewScopeCandidate = await buildReviewScopeCandidate(args, lane, writePathFact, readPathFact)
   let reviewScopeEntry = reviewScopeCandidate ? args.reviewScopeCache?.lookup(reviewScopeCandidate) : null
-  let grepParentScopeMaterial: import('./readExecutionPermit').GrepParentScope | undefined
+  let grepParentScopeMaterial: { normalizedPath: string; ignoreDigest: string; extraExcludeDirNames: string[] } | undefined
   if (reviewScopeEntry?.inheritedParentScope && reviewScopeCandidate?.toolName === 'grep' && readPathFact?.identity) {
     const parentRoot = reviewScopeEntry.inheritedParentScope.root
     const relative = path.relative(path.resolve(args.workDir), parentRoot)
@@ -1201,13 +1148,9 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
         reviewScopeEntry = null
       } else {
         grepParentScopeMaterial = {
-          workDir: path.resolve(args.workDir),
           normalizedPath: parentRoot,
-          identity: { dev: parentStat.dev, ino: parentStat.ino, mode: parentStat.mode },
           ignoreDigest: reviewScopeEntry.inheritedParentScope.ignoreDigest,
-          engine: reviewScopeEntry.inheritedParentScope.engine,
-          engineFingerprint: reviewScopeEntry.inheritedParentScope.engineFingerprint,
-          extraExcludeDirNames: reviewScopeEntry.inheritedParentScope.extraExcludeDirNames
+          extraExcludeDirNames: [...reviewScopeEntry.inheritedParentScope.extraExcludeDirNames]
         }
       }
     } catch { reviewScopeEntry = null }
@@ -1229,7 +1172,7 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
       const route = autoEvaluatorRoutes.get(f.toolName)
       if (!route) return { approve: false as const, reason: '无评估器' }
       if (route === 'shell-precheck-auto-allow') {
-        return shellLegacyAutoAllowEligible || shellOutsideReadOnly
+        return shellLegacyAutoAllowEligible || shellOutsideReadOnly || shellReadOnlyAutoAllow
           ? { approve: true as const, reason: 'shell-precheck' }
           : { approve: false as const, reason: 'shell-precheck 未放行' }
       }
@@ -1329,6 +1272,15 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     facts.signals.push({ kind: 'approval-review-materials', status: complete && reviewMaterials?.complete ? 'complete' : 'incomplete' })
   }
   facts.signals.push({ kind: 'policy-tier', tier: lanePackage })
+  if (args.toolName === 'run_shell' || args.toolName === 'run_script') {
+    const isolation = (args.sandboxProvider ?? defaultUnsandboxedHostProvider).isolation
+    facts.signals.push({
+      kind: 'execution-isolation',
+      mode: isolation.mode,
+      network: isolation.network,
+      providerId: isolation.providerId
+    })
+  }
   facts.factSources = factSources
   facts.factsProviderDeclared = args.factsProvider !== undefined
 
@@ -1337,29 +1289,19 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     if (signal.kind === 'browser-action' || signal.kind === 'lark-subcommand') return signal.completeness ? [signal.completeness] : []
     return []
   })
-  const scriptAnalysis = facts.signals.find((signal) => signal.kind === 'script-analysis')
-  const extractorCompleteness = facts.signals.some((signal) => signal.kind === 'extraction-failed' && signal.reason === 'parse_error')
-    ? 'parse-failed' as const
-    : facts.signals.some((signal) => signal.kind === 'extraction-failed' && signal.reason === 'script-analysis-ir-uncovered')
-      ? 'partial' as const
-    : scriptAnalysis?.kind === 'script-analysis' && scriptAnalysis.coverage === 'failed'
-      ? 'missing' as const
-      : scriptAnalysis?.kind === 'script-analysis' && scriptAnalysis.coverage === 'partial'
-        ? 'partial' as const
-        : facts.signals.some((signal) => signal.kind === 'extraction-failed')
-          ? 'missing' as const
-          : undefined
-  const invocationCompleteness = extractorCompleteness === 'parse-failed' ? 'parse-failed'
-    : completenessSignals.includes('missing') || extractorCompleteness === 'missing' ? 'missing'
-      : completenessSignals.includes('partial') || extractorCompleteness === 'partial' ? 'partial'
-        : completenessSignals.includes('authentication-missing') ? 'authentication-missing'
-          : completenessSignals.includes('capability-description-stale') ? 'capability-description-stale'
-            : 'complete'
+  const extractorCompleteness = facts.signals.some((signal) => signal.kind === 'extraction-failed')
+    ? 'missing' as const
+    : undefined
+  const invocationCompleteness = completenessSignals.includes('missing') || extractorCompleteness === 'missing' ? 'missing'
+    : completenessSignals.includes('partial') ? 'partial'
+      : completenessSignals.includes('authentication-missing') ? 'authentication-missing'
+        : completenessSignals.includes('capability-description-stale') ? 'capability-description-stale'
+          : 'complete'
   facts.signals.push({ kind: 'invocation-facts-completeness', completeness: invocationCompleteness })
-  const scriptFactsPresent = facts.signals.some((signal) => signal.kind === 'script-analysis' || signal.kind === 'script-language-analysis')
+  const scriptFactsPresent = facts.signals.some((signal) => signal.kind === 'script-source' || signal.kind === 'script-oversize-for-auto-review')
   facts.extractorVersion = createInvocationExtractorVersion({
     'invocation-facts': 'v1',
-    ...(scriptFactsPresent ? { 'script-analysis': 'v2', 'script-path-extraction': 'v2' } : {})
+    ...(scriptFactsPresent ? { 'script-source': 'v1' } : {})
   })
 
   // 写路径事实必须先于桌面写快通道。快通道只能消费已探测事实，不能自行重做路径分类。
@@ -1472,67 +1414,59 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
   }
 
   if (args.phase !== 'recheck' && readPathFact && isPermitReadTool && decision.type === 'auto-allow' && (readPathFact.targetKind !== 'directory' || directoryPermittable)) {
-    // targetKind 归一：symlink→directory 也表达为 directory；grep 目录签 subtree scope——§7.4 改动 4
     const permitTargetKind = (isListDirectoryTool || args.toolName === 'grep') && isResolvedDirectory ? 'directory' as const : readPathFact.targetKind
-    const permitScope: ReadPermitScope | undefined = isListDirectoryTool
-      ? 'direct-entries'
+    const permitScope = isListDirectoryTool
+      ? 'direct-entries' as const
       : args.toolName === 'grep' && permitTargetKind === 'directory'
-        ? 'subtree'
+        ? 'subtree' as const
         : undefined
-    result.readExecutionPermit = buildReadExecutionPermit({
-      requestId: args.requestId ?? args.sessionId,
-      toolUseId: args.toolUseId ?? args.toolName,
-      toolName: args.toolName as 'read_file' | 'grep' | 'list_directory',
+    result.approvedPathScope = {
+      normalizedPath: readPathFact.normalizedPath,
+      zone: readPathFact.zone,
+      targetKind: permitTargetKind,
+      ...(permitScope ? { scope: permitScope } : {}),
       decisionRuleId: decision.ruleId,
-      input: args.toolInput,
-      facts: [{ factId: `fact-${readPathFact.normalizedPath}`, decisionRuleId: decision.ruleId, normalizedPath: readPathFact.normalizedPath, zone: readPathFact.zone, targetKind: permitTargetKind, ...(permitScope ? { scope: permitScope } : {}), ...(readPathFact.resolvedKind ? { resolvedKind: readPathFact.resolvedKind } : {}), ...(readPathFact.identity ? { identity: readPathFact.identity } : {}), ...(grepParentScopeMaterial && args.toolName === 'grep' ? { grepParentScope: grepParentScopeMaterial } : {}), ...(readPathFact.vocabularyPath ? { vocabularyPath: readPathFact.vocabularyPath } : {}), ...(selectedDirectoryGrant ? { directoryGrant: { grantId: selectedDirectoryGrant.grantId, sessionId: selectedDirectoryGrant.sessionId, realPath: selectedDirectoryGrant.realPath, identity: selectedDirectoryGrant.identity } } : {}) }]
-    })
-  } else if (args.phase !== 'recheck' && readPathFact && isPermitReadTool && decision.type === 'require-confirm' && decision.answerer === 'user' && (readPathFact.targetKind !== 'directory' || directoryPermittable)) {
-    const registry = args.readConfirmationRegistry ?? readConfirmationRegistry
-    const registration = {
-      requestId: args.requestId ?? args.sessionId,
-      toolUseId: args.toolUseId ?? args.toolName,
-      inputDigest: readInputDigest(args.toolInput),
-      factIds: [`fact-${readPathFact.normalizedPath}`],
-      ruleId: decision.ruleId,
-      expiresAt: Date.now() + (decision.timeoutMs ?? DEFAULT_USER_CONFIRMATION_TIMEOUT_MS)
+      lane,
+      factId: `fact-${readPathFact.normalizedPath}`,
+      ...(readPathFact.vocabularyPath ? { vocabularyPath: readPathFact.vocabularyPath } : {}),
+      ...(readPathFact.scopeBase ? { scopeBase: readPathFact.scopeBase } : {}),
+      ...(readPathFact.identity ? { identity: readPathFact.identity } : {}),
+      ...(grepParentScopeMaterial && args.toolName === 'grep' ? { grepParentScope: grepParentScopeMaterial } : {})
     }
-    // policy: initial or changed-target human approval must register these exact current facts.
-    const registered = registry.register(registration) || registry.matchesPending(registration)
-    if (!registered) decision = { type: 'deny', ruleId: 'read-confirmation-registration-failed', reason: '无法建立本次读取确认登记，已阻止执行' }
+  } else if (writePathFact && decision.type === 'auto-allow') {
+    result.approvedPathScope = {
+      normalizedPath: writePathFact.normalizedPath,
+      zone: writePathFact.zone,
+      targetKind: writePathFact.targetKind,
+      decisionRuleId: decision.ruleId,
+      lane,
+      approval: decision.ruleId === 'automation-bound-output-write-allow' || result.fileAutoApproved ? 'auto-allow' : 'confirmed',
+      parentReal: writePathFact.parentReal,
+      parentIdentity: writePathFact.parentIdentity,
+      ...(writePathFact.identity ? { identity: writePathFact.identity } : {}),
+      ...(writePathFact.vocabularyPath ? { vocabularyPath: writePathFact.vocabularyPath } : {}),
+      ...(writePathFact.scopeBase ? { scopeBase: writePathFact.scopeBase } : {}),
+      ...(automationOutputBinding ? { automationOutputBinding } : {}),
+      ...(automationOutputScope ? { automationOutputScope } : {})
+    }
   }
 
   if (feishuMediaFact?.boundary === 'inside' && feishuMediaFact.targetKind === 'file' && feishuMediaFact.normalizedPath && feishuMediaFact.identity && (decision.type === 'auto-allow' || (decision.type === 'require-confirm' && args.phase !== 'recheck'))) {
     const factId = `fact-${feishuMediaFact.normalizedPath}`
     const readTarget = { factId, decisionRuleId: decision.ruleId }
     result.readTargetMapping = [readTarget]
-    if (decision.type === 'auto-allow') result.approvedFactIds = [readTarget]
-    else if (decision.type === 'require-confirm') {
-      const registry = args.readConfirmationRegistry ?? readConfirmationRegistry
-      const registration = {
-        requestId: args.requestId ?? args.sessionId,
-        toolUseId: args.toolUseId ?? args.toolName,
-        inputDigest: readInputDigest(args.toolInput),
-        factIds: [factId],
-        ruleId: decision.ruleId,
-        expiresAt: Date.now() + (decision.timeoutMs ?? DEFAULT_USER_CONFIRMATION_TIMEOUT_MS)
+    if (decision.type === 'auto-allow') {
+      result.approvedFactIds = [readTarget]
+      result.approvedPathScope = {
+        normalizedPath: feishuMediaFact.normalizedPath,
+        zone: 'outside-workdir',
+        targetKind: 'file',
+        decisionRuleId: decision.ruleId,
+        lane,
+        factId,
+        identity: feishuMediaFact.identity
       }
-      // policy: attachment confirmation follows the same exact-registration rule as file reads.
-      const registered = registry.register(registration) || registry.matchesPending(registration)
-      if (!registered) decision = { type: 'deny', ruleId: 'read-confirmation-registration-failed', reason: '无法建立本次附件读取确认登记，已阻止执行' }
     }
-  }
-
-  if (args.toolName === 'read_feishu_attachment' && feishuMediaFact?.boundary === 'inside' && feishuMediaFact.targetKind === 'file' && feishuMediaFact.normalizedPath && feishuMediaFact.identity && decision.type === 'auto-allow') {
-    const factId = `fact-${feishuMediaFact.normalizedPath}`
-    result.readExecutionPermit = buildReadExecutionPermit({
-      requestId: args.requestId ?? args.sessionId,
-      toolUseId: args.toolUseId ?? args.toolName,
-      toolName: 'read_feishu_attachment',
-      decisionRuleId: decision.ruleId,
-      input: args.toolInput,
-      facts: [{ factId, decisionRuleId: decision.ruleId, normalizedPath: feishuMediaFact.normalizedPath, zone: 'outside-workdir', targetKind: 'file', identity: feishuMediaFact.identity }]
-    })
   }
 
 
@@ -1609,7 +1543,9 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     dependencyRules: selectPolicyDependencyRules({
       rules,
       matchingRuleIds: rules.filter((rule) => rule.when === 'invocation' && ruleMatchesInvocation(rule,
-        context.policyTier ? { ...facts, signals: [...facts.signals, { kind: 'policy-tier' as const, tier: context.policyTier }] } : facts,
+        context.policyTier && !facts.signals.some((s) => s.kind === 'policy-tier')
+          ? { ...facts, signals: [...facts.signals, { kind: 'policy-tier' as const, tier: context.policyTier }] }
+          : facts,
         context, deps)).map((rule) => rule.id),
       decisionRuleIds: [decision.ruleId]
     }),
@@ -1630,22 +1566,13 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     }, migrationComplete: deps.migrationComplete,
     disabledRuleIds: []
   })
-  if (result.readExecutionPermit) {
-    result.readExecutionPermit = buildReadExecutionPermit({
-      ...result.readExecutionPermit,
-      decisionId: policyDecision.decisionId,
-      policyDependencyFingerprint: policyDecision.dependencyFingerprint
-    })
-  }
   const invariantId = SYSTEM_INVARIANT_ID_BY_GATE_RULE[decision.ruleId]
-  const scriptAnalysisSignal = facts.signals.find((signal) => signal.kind === 'script-analysis')
-  const scriptContentDigest = facts.signals.find((signal) => signal.kind === 'script-path-extraction')?.contentDigest
   audit.record({
     ts: Date.now(),
     event: 'policy.decision',
     lane,
-    ...(lane === 'wechat' || lane === 'feishu' ? { policyDomain: 'im' as const } : { policyDomain: 'desktop' as const }),
-    ...(args.policyBinding ? { policyDomain, policyBehaviorVersion: args.policyBinding.policyBehaviorVersion,
+    policyDomain,
+    ...(args.policyBinding ? { policyBehaviorVersion: args.policyBinding.policyBehaviorVersion,
       policyRevision: args.policyBinding.revision, policyEpoch: args.policyBinding.epoch } :
       args.imPolicySnapshot ? { policyBehaviorVersion: args.imPolicySnapshot.policyBehaviorVersion, policyRevision: args.imPolicySnapshot.revision } : {}),
     factsCompleteness,
@@ -1671,16 +1598,6 @@ export async function evaluateToolCallGate(args: ToolCallGateArgs): Promise<Tool
     riskLevel: facts.baseRiskLevel,
     factsSummary: args.toolName === 'run_shell' ? 'run_shell 路径及命令影响事实已检查' : facts.summary.text,
     signals: facts.signals.map((s) => s.kind),
-    ...(args.toolName === 'run_script' && scriptAnalysisSignal?.kind === 'script-analysis' && scriptContentDigest
-      ? { scriptAuditInput: {
-        turnId: args.requestId ?? args.toolUseId ?? args.sessionId,
-        contentDigest: scriptContentDigest,
-        totalCount: scriptAnalysisSignal.totalCount,
-        findings: scriptAnalysisSignal.findings.map(({ pattern, class: findingClass, range, snippet }) => ({
-          pattern, class: findingClass, range, snippet
-        }))
-      } }
-      : {}),
     ...(selectedDirectoryGrant ? { directoryGrantId: selectedDirectoryGrant.grantId, directoryGrantSource: selectedDirectoryGrant.source } : {}),
     pathZones: [...new Set(facts.signals.flatMap((s) => s.kind === 'path-target' ? [s.zone] : s.kind === 'wechat-media-target' && s.zone ? [s.zone] : []))],
     decision: decision.type,
@@ -1721,7 +1638,7 @@ async function buildReviewScopeCandidate(
   args: ToolCallGateArgs,
   lane: ExecutionLane,
   writePathFact: WritePathFact | undefined,
-  readPathFact: import('./extractors/readPathFacts').ReadPathFact | undefined
+  readPathFact: ReadPathFact | undefined
 ): Promise<ReviewScopeCandidate | undefined> {
   if (!args.reviewScopeCache || args.reviewScopeEvidenceComplete !== true || !args.policyBinding || args.policyBinding.domain === 'automation') return undefined
   const grepReviewRule = args.effectiveRules.find((rule) => rule.id === 'grep-workdir-recursive-reusable')

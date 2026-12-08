@@ -1,0 +1,78 @@
+name: Debug macOS suspect suites
+
+# 临时诊断工作流（不进 ci-required 门禁）：在 macOS 上只跑全量套件挂死嫌疑文件，
+# 用默认 reporter 输出逐文件耗时，定位「4 小时超时」的挂死源。
+# 结果以 commit 形式回推到 debug/macos-verdict 分支（公开可读，绕过日志 API 权限）。
+# 定位后删除本文件与该分支。
+
+on:
+  push:
+    branches:
+      - 'feat/security-sandbox-decompensation'
+    paths:
+      - '.github/workflows/debug-macos-suspects.yml'
+      - 'electron/claudeStreamHandlers.hostedIntegration.test.ts'
+      - 'electron/toolChatLoop.deferred.test.ts'
+      - 'electron/sessionStorage/sqliteProjectionBuildTask.test.ts'
+      - 'electron/sessionStorage/infrastructure/sqlite/sessionProjectionBlobStore.test.ts'
+
+permissions:
+  contents: write
+
+jobs:
+  suspects:
+    name: Debug / macOS suspect suites
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Initialize Electron binary before test workers
+        run: node scripts/initialize-electron-ci.mjs
+      - run: npm run i18n:generate-types
+      - run: npm run build:agent-provider-pi-ai
+      - name: Prepare result directory
+        run: mkdir -p .ci-debug
+      # 嫌疑 1：审批挂起取消路径（本地 Windows 35 个 15s 超时）
+      - name: Suspect hostedIntegration
+        run: npm exec vitest run electron/claudeStreamHandlers.hostedIntegration.test.ts --reporter=default 2>&1 | tee .ci-debug/batch-hosted.log
+        timeout-minutes: 12
+        continue-on-error: true
+      # 嫌疑 2：MCP 延迟加载挂死
+      - name: Suspect deferred
+        run: npm exec vitest run electron/toolChatLoop.deferred.test.ts --reporter=default 2>&1 | tee .ci-debug/batch-deferred.log
+        timeout-minutes: 12
+        continue-on-error: true
+      # 嫌疑 3：Stage 3 SQLite 会话存储
+      - name: Suspect sqliteProjectionBuildTask
+        run: npm exec vitest run electron/sessionStorage/sqliteProjectionBuildTask.test.ts --reporter=default 2>&1 | tee .ci-debug/batch-projection.log
+        timeout-minutes: 12
+        continue-on-error: true
+      # 对照组：已知在 macOS 绿的门禁大套件
+      - name: Control toolCallGate
+        run: npm exec vitest run electron/confirmation/toolCallGate.test.ts --reporter=default 2>&1 | tee .ci-debug/batch-control.log
+        timeout-minutes: 12
+        continue-on-error: true
+      - name: Publish verdict branch
+        if: always()
+        run: |
+          git config user.email "ci-debug@users.noreply.github.com"
+          git config user.name "ci-debug-bot"
+          git fetch origin main --depth 1
+          git checkout -B debug/macos-verdict FETCH_HEAD
+          {
+            echo "# macOS suspect verdict"
+            echo "## per-batch summary"
+            grep -hE "Test Files|Tests  |Duration" .ci-debug/*.log || true
+            echo "## failed / timed-out cases"
+            grep -hE "FAIL |timed out|×" .ci-debug/*.log | head -n 120 || true
+            echo "## last lines per batch (hang position)"
+            for f in .ci-debug/batch-*.log; do echo "--- $f (tail)"; tail -n 12 "$f"; done
+          } > verdict.md
+          git add verdict.md
+          git commit -m "macos suspect verdict"
+          git push -f origin debug/macos-verdict

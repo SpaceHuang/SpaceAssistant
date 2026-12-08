@@ -11,8 +11,8 @@ import type { SecurityAuditEvent } from '../../src/shared/confirmation/types'
 import os from 'os'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { probeWritePathFact } from './extractors/writePathFacts'
-import { probeReadPathFact } from './extractors/readPathFacts'
+import { probeWritePathFact } from '../pathSecurity'
+import { probeReadPathFact } from '../pathSecurity'
 import { hashMcpToolDescription, hashMcpToolSchema } from '../mcp/mcpToolRegistry'
 
 const shells: AppDatabase[] = []
@@ -154,7 +154,7 @@ describe('automation lane 门控运行时行为（评审 B1 核心验收）', ()
   })
 
   it('run_shell 在 automation lane 获得任务级授权后通过策略，并仍执行 Shell 预检', async () => {
-    const root = path.resolve(os.tmpdir())
+    const root = await fs.realpath(os.tmpdir())
     const precheck = vi.fn(async () => ({
       ok: true as const,
       analysis: { verdict: 'allow', facts: { analysisCompleteness: 'complete' }, shellSecurityHints: { requiresRiskAck: false, outsideWorkDirRisk: false, warnings: [], scannedPaths: [], violationCodes: [] } } as never,
@@ -163,10 +163,10 @@ describe('automation lane 门控运行时行为（评审 B1 核心验收）', ()
       hints: {} as never
     }))
     const r = await evaluateToolCallGate(base({
-      lane: 'automation', toolName: 'run_shell', toolInput: { command: 'git log --oneline -5' },
+      lane: 'automation', toolName: 'run_shell', toolInput: { command: `git log --oneline -5 ${root}` },
       taskAccessPermissions: { directories: [root], tools: ['run_shell'], authorizationRecord: {
         id: 'receipt-shell', actor: 'user-confirmation', source: 'task-preflight-confirmation', approvedAt: 1, taskRevision: 1,
-        permissions: [{ kind: 'local-shell', scopeRoots: [root], commands: [{ command: 'git log --oneline -5', workingDirectory: root }] }]
+        permissions: [{ kind: 'local-shell', scopeRoots: [root], commands: [{ command: `git log --oneline -5 ${root}`, workingDirectory: root }] }]
       } },
       taskWorkDirs: [root], workDir: root, runShellPrecheck: precheck, appDb: openDb()
     }))
@@ -205,7 +205,7 @@ describe('automation lane 门控运行时行为（评审 B1 核心验收）', ()
   })
 
   it('run_shell 的运行时超时可以变化而不影响任务授权匹配', async () => {
-    const root = path.resolve(os.tmpdir())
+    const root = await fs.realpath(os.tmpdir())
     const permissionRecord = { id: 'receipt-shell', actor: 'user-confirmation' as const, source: 'task-preflight-confirmation' as const,
       approvedAt: 1, taskRevision: 1, permissions: [{ kind: 'local-shell' as const, scopeRoots: [root], commands: [{ command: 'git log --oneline -5', workingDirectory: root }] }] }
     const decisions = await Promise.all([5, 180].map((timeout) => evaluateToolCallGate(base({
@@ -276,12 +276,12 @@ describe('automation lane 门控运行时行为（评审 B1 核心验收）', ()
   })
 
   it('任务授权不会放行无法解析的 Shell 结构', async () => {
-    const root = path.resolve(os.tmpdir())
+    const root = await fs.realpath(os.tmpdir())
     const r = await evaluateToolCallGate(base({
-      lane: 'automation', toolName: 'run_shell', toolInput: { command: 'echo hi' },
+      lane: 'automation', toolName: 'run_shell', toolInput: { command: `echo hi ${root}` },
       taskAccessPermissions: { directories: [root], tools: ['run_shell'], authorizationRecord: {
         id: 'shell-receipt-unsupported', actor: 'user-confirmation', source: 'task-preflight-confirmation', approvedAt: 1, taskRevision: 1,
-        permissions: [{ kind: 'local-shell', scopeRoots: [root], commands: [{ command: 'echo hi', workingDirectory: root }] }]
+        permissions: [{ kind: 'local-shell', scopeRoots: [root], commands: [{ command: `echo hi ${root}`, workingDirectory: root }] }]
       } }, taskWorkDirs: [root], workDir: root,
       runShellPrecheck: async () => ({
         ok: true, analysis: { verdict: 'unsupported', unsupportedStructures: ['test-structure'], unsupportedReason: 'structure', facts: { analysisCompleteness: 'partial' }, shellSecurityHints: { requiresRiskAck: false, outsideWorkDirRisk: false, warnings: [], scannedPaths: [], violationCodes: [] } } as never,

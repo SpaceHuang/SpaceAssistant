@@ -15,6 +15,9 @@ import { ImChannel, type ImPendingInput } from './imChannel'
 
 export type ToolConfirmOutcome = 'approved' | 'approved-once' | 'rejected' | 'timeout' | 'cancelled' | 'unavailable'
 
+/** 默认真人工具确认等待期限；确认登记必须覆盖同一完整等待窗口。 */
+export const DEFAULT_USER_CONFIRMATION_TIMEOUT_MS = 5 * 60 * 1000
+
 /** IM defaults to Agent review; human-required policy decisions still select the user explicitly. */
 export function selectConfirmationAnswerer(input: { lane: ExecutionLane }): ConfirmAnswererPolicy {
   if (input.lane === 'wechat' || input.lane === 'feishu') return { kind: 'agent' }
@@ -22,10 +25,8 @@ export function selectConfirmationAnswerer(input: { lane: ExecutionLane }): Conf
   return { kind: 'user' }
 }
 
-/** 最小审计出口：由 SecurityAuditLog 实现，或测试中注入假实现。 */
-export interface AuditSink {
-  record(event: SecurityAuditEvent): void
-}
+import type { AuditSink } from './audit'
+export type { AuditSink } from './audit'
 
 function mapToolOutcome(outcome: ToolConfirmOutcome): ConfirmOutcome {
   if (outcome === 'approved' || outcome === 'approved-once') return { kind: 'approved', cause: 'user-approved', ...(outcome === 'approved-once' ? { reuse: 'once' as const } : {}) }

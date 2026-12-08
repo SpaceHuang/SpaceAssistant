@@ -95,6 +95,7 @@ type AssistantFactEventPayload =
       allowReuseOnce?: ToolCallRecord['allowReuseOnce']
       confirmDiff?: ToolCallRecord['confirmDiff']
       shellSecurityHints?: ToolCallRecord['shellSecurityHints']
+      executionIsolation?: ToolCallRecord['executionIsolation']
       scriptPathHint?: ToolCallRecord['scriptPathHint']
       scriptFindings?: ToolCallRecord['scriptFindings']
       scriptFindingTotalCount?: ToolCallRecord['scriptFindingTotalCount']
@@ -287,6 +288,7 @@ export function reduceAssistantFact(state: Message, event: AssistantFactEvent, d
           ...(event.allowReuseOnce !== undefined ? { allowReuseOnce: event.allowReuseOnce } : {}),
           ...(event.confirmDiff ? { confirmDiff: event.confirmDiff } : {}),
           ...(event.shellSecurityHints ? { shellSecurityHints: event.shellSecurityHints } : {}),
+          ...(event.executionIsolation ? { executionIsolation: event.executionIsolation } : {}),
           ...(event.scriptPathHint ? { scriptPathHint: event.scriptPathHint } : {}),
           ...(event.scriptFindings !== undefined ? { scriptFindings: event.scriptFindings } : {}),
           ...(event.scriptFindingTotalCount !== undefined ? { scriptFindingTotalCount: event.scriptFindingTotalCount } : {}),

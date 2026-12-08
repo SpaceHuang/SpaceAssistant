@@ -974,4 +974,31 @@ describe('ToolCallCard 回退后卡片可交互（§5.8）', () => {
     expect(screen.queryByRole('button', { name: '允许写入' })).toBeNull()
     expect(screen.queryByRole('button', { name: '拒绝写入' })).toBeNull()
   })
+
+  it('ShellConfirmCard / ScriptConfirmCard 展示宿主投影的隔离模式提示且忽略伪造的模型入参', () => {
+    const { container } = render(
+      <>
+        <ToolCallCard
+          record={writeRecord('confirming', {
+            id: 'shell-iso-1',
+            toolName: 'run_shell',
+            executionIsolation: 'sandboxed',
+            input: { command: 'npm test', executionIsolation: 'unsandboxed' }
+          })}
+          onConfirm={vi.fn()}
+        />
+        <ToolCallCard
+          record={writeRecord('confirming', {
+            id: 'script-iso-1',
+            toolName: 'run_script',
+            input: { code: 'print(1)', executionIsolation: 'sandboxed' }
+          })}
+          onConfirm={vi.fn()}
+        />
+      </>
+    )
+    expect(screen.getByText(/沙箱隔离|Sandboxed/)).toBeDefined()
+    expect(screen.getByText(/未启用沙箱|Unsandboxed/)).toBeDefined()
+    expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0)
+  })
 })

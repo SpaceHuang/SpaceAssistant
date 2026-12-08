@@ -1,7 +1,6 @@
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
-import type { FileHandle } from 'fs/promises'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FileStateCache } from '../fileStateCache'
 import { DEFAULT_TOOLS_CONFIG } from '../../src/shared/domainTypes'
@@ -78,14 +77,6 @@ describe('fileReadErrorHint（按 errno 给模型可执行的指引）', () => {
   })
 })
 
-vi.mock('../confirmation/readPermitExecutor', () => ({
-  resolveReadPermitTarget: vi.fn()
-}))
-
-import { resolveReadPermitTarget } from '../confirmation/readPermitExecutor'
-
-const mockedResolve = vi.mocked(resolveReadPermitTarget)
-
 function makeCtx(workDir: string, signal: AbortSignal): ToolExecutionContext {
   return {
     workDir,
@@ -98,22 +89,6 @@ function makeCtx(workDir: string, signal: AbortSignal): ToolExecutionContext {
     fileStateCache: new FileStateCache(),
     toolsConfig: { ...DEFAULT_TOOLS_CONFIG, fileCheckpointingEnabled: false }
   }
-}
-
-/** 事故等价物：授予方已返回、但句柄已被关闭（2026-10 会话 38 的 `EBADF: file closed`） */
-async function closedHandleOn(realFile: string): Promise<FileHandle> {
-  const handle = await fs.open(realFile, 'r')
-  await handle.close()
-  return handle
-}
-
-function handleWhoseStatThrows(code: string): FileHandle {
-  return {
-    stat: async () => {
-      throw Object.assign(new Error(`${code}: simulated`), { code })
-    },
-    close: async () => undefined
-  } as unknown as FileHandle
 }
 
 describe('classifyFileReadError', () => {
@@ -141,21 +116,21 @@ describe('read_file executor 对 fs 异常的降级（2026-10 会话 38 file clo
     tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sa-fs-degrade-')))
     realFile = path.join(tmpDir, 'note.txt')
     await fs.writeFile(realFile, 'hello')
-    mockedResolve.mockReset()
+    vi.restoreAllMocks()
   })
 
   afterEach(async () => {
     await fs.rm(tmpDir, { recursive: true, force: true })
   })
 
-  async function grantAndExecute(ctx: ToolExecutionContext, fileHandle: FileHandle) {
-    // targetKind 必须显式 'file'（阶段 C 契约）：缺省会走目录分支丢句柄，测试即失真
-    mockedResolve.mockResolvedValue({ ok: true, path: realFile, targetKind: 'file', fileHandle } as Awaited<ReturnType<typeof resolveReadPermitTarget>>)
+  async function executeWithReadError(ctx: ToolExecutionContext, error: Error) {
+    vi.spyOn(fs, 'readFile').mockRejectedValueOnce(error)
     return readFileExecutor.execute({ path: 'note.txt' }, ctx)
   }
 
   it('授予的句柄已被关闭（EBADF file closed）→ 工具级可重试错误，而非抛出', async () => {
-    const result = await grantAndExecute(makeCtx(tmpDir, new AbortController().signal), await closedHandleOn(realFile))
+    const error = Object.assign(new Error('EBADF: file closed'), { code: 'EBADF' })
+    const result = await executeWithReadError(makeCtx(tmpDir, new AbortController().signal), error)
     expect(result.success).toBe(false)
     expect(result.error).toContain('EBADF')
     expect(result.error).toContain('note.txt')
@@ -163,30 +138,20 @@ describe('read_file executor 对 fs 异常的降级（2026-10 会话 38 file clo
   })
 
   it('确定性环境错误（EACCES）→ 降级为工具级错误但 retryable: false', async () => {
-    const result = await grantAndExecute(makeCtx(tmpDir, new AbortController().signal), handleWhoseStatThrows('EACCES'))
+    const result = await executeWithReadError(makeCtx(tmpDir, new AbortController().signal), Object.assign(new Error('EACCES: simulated'), { code: 'EACCES' }))
     expect(result.success).toBe(false)
     expect(result.diagnostic).toMatchObject({ caseId: 'read-fs-error', retryable: false })
   })
 
   it('非 fs 编程错误仍向上抛出（不吞错）', async () => {
-    mockedResolve.mockResolvedValue({
-      ok: true,
-      path: realFile,
-      targetKind: 'file',
-      fileHandle: {
-        stat: async () => {
-          throw new TypeError('boom')
-        },
-        close: async () => undefined
-      } as unknown as FileHandle
-    } as Awaited<ReturnType<typeof resolveReadPermitTarget>>)
+    vi.spyOn(fs, 'readFile').mockRejectedValueOnce(new TypeError('boom'))
     await expect(readFileExecutor.execute({ path: 'note.txt' }, makeCtx(tmpDir, new AbortController().signal))).rejects.toThrow('boom')
   })
 
   it('用户已取消时优先返回取消结果，不误报为 fs 错误', async () => {
     const controller = new AbortController()
     controller.abort()
-    const result = await grantAndExecute(makeCtx(tmpDir, controller.signal), await closedHandleOn(realFile))
+    const result = await executeWithReadError(makeCtx(tmpDir, controller.signal), Object.assign(new Error('EBADF: file closed'), { code: 'EBADF' }))
     expect(result.success).toBe(false)
     expect(result.error).toBe('用户取消执行')
   })

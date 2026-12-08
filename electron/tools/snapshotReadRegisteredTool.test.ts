@@ -1,7 +1,23 @@
 import { describe, expect, it, vi } from 'vitest'
-import { executeRegisteredTool } from './toolInvocationCoordinator'
 import { createSnapshotReadRegisteredTool } from './snapshotReadRegisteredTool'
 import type { ToolExecutionContext } from './types'
+import type { RegisteredTool, ToolExecutionContext as PlannedExecutionContext } from './plannedToolRegistry'
+
+async function begin(tool: RegisteredTool, rawInput: unknown, context: ToolExecutionContext) {
+  return tool.begin(rawInput, { requestId: context.requestId, toolUseId: context.toolUseId, signal: context.signal,
+    executionContext: context })
+}
+
+async function executePrepared(handle: Awaited<ReturnType<RegisteredTool['begin']>>, context: ToolExecutionContext) {
+  const execution: PlannedExecutionContext = { requestId: context.requestId, toolUseId: context.toolUseId,
+    signal: context.signal, runtimeContext: context }
+  handle.awaitConfirmation()
+  handle.confirm()
+  handle.beginValidation()
+  await handle.validatePrepared(execution)
+  handle.finishValidation()
+  return handle.execute(execution)
+}
 
 describe('snapshot read caller binding', () => {
   it.each([
@@ -14,12 +30,8 @@ describe('snapshot read caller binding', () => {
       fileStateCache: new Map() as never, toolsConfig: {} as never, lane: 'desktop'
     }
 
-    await expect(executeRegisteredTool(createSnapshotReadRegisteredTool('test.snapshot', execute), rawInput as unknown as Record<string, unknown>, {
-      requestId: 'r-invalid', toolUseId: 'u-invalid', signal: context.signal, executionContext: context
-    }, {
-      confirm: async () => true,
-      dispatch: async (_handle, _context, run) => run(new AbortController().signal)
-    })).rejects.toThrow('INVALID_CANONICAL_TOOL_INPUT')
+    await expect(begin(createSnapshotReadRegisteredTool('test.snapshot', execute), rawInput, context))
+      .rejects.toThrow('INVALID_CANONICAL_TOOL_INPUT')
     expect(execute).not.toHaveBeenCalled()
   })
 
@@ -31,12 +43,9 @@ describe('snapshot read caller binding', () => {
       fileStateCache: new Map() as never, toolsConfig: {} as never, lane: 'feishu',
       remoteContext: { source: 'feishu', messageId: 'approved-message', confirmPolicy: {} as never, authOwner: 'owner-a' }
     }
-    await expect(executeRegisteredTool(createSnapshotReadRegisteredTool('test.snapshot', execute), {}, {
-      requestId: 'r', toolUseId: 'u', signal: context.signal, executionContext: context
-    }, {
-      confirm: async () => { context.remoteContext!.messageId = 'different-message'; return true },
-      dispatch: async (_handle, _context, run) => run(new AbortController().signal)
-    })).rejects.toThrow('SNAPSHOT_READ_CONTEXT_CHANGED')
+    const handle = await begin(createSnapshotReadRegisteredTool('test.snapshot', execute), {}, context)
+    context.remoteContext!.messageId = 'different-message'
+    await expect(executePrepared(handle, context)).rejects.toThrow('SNAPSHOT_READ_CONTEXT_CHANGED')
     expect(execute).toHaveBeenCalledOnce()
   })
 })

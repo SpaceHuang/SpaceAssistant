@@ -1,1 +1,0 @@
-& { param($f) $f | ForEach-Object { & $_ } }

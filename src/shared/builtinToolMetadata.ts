@@ -46,7 +46,7 @@ export const BUILTIN_TOOL_METADATA: Record<string, ToolActionDescriptor> = {
     toolName: 'run_script',
     actionClass: 'execute',
     riskLevel: 'high',
-    extractors: ['script-analysis']
+    extractors: []
   },
   run_lark_cli: {
     toolName: 'run_lark_cli',

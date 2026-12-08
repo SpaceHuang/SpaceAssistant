@@ -1,5 +1,5 @@
 import type { CapabilityRegistry } from './capability'
-import type { PermitBinding, SafetyPermitStore } from './safetyPermit'
+import type { ExecutionPermitStore, PermitBinding } from './executionPermit'
 
 export type SafetyPolicyDecision =
   | { kind: 'allow'; authorizationVersion: string; expiresAt?: number }
@@ -20,7 +20,7 @@ export type SafetyEvaluation = SafetyPolicyDecision
 
 /** Only this policy projection may issue a permit; execution handles remain behind host ports. */
 export class SafetyGate {
-  constructor(private readonly deps: { capabilities: CapabilityRegistry; permitStore: SafetyPermitStore; policy?: SafetyPolicyPort; resolvePolicy?: SafetyPolicyResolver }) {
+  constructor(private readonly deps: { capabilities: CapabilityRegistry; permitStore: ExecutionPermitStore; policy?: SafetyPolicyPort; resolvePolicy?: SafetyPolicyResolver }) {
     if (!deps.policy && !deps.resolvePolicy) throw new Error('safety policy is required')
   }
 

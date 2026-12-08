@@ -3,8 +3,7 @@ import { createHash } from 'node:crypto'
 import { normalizeAnthropicMessageUsage } from './anthropicUsageNormalize'
 import { ToolLoopRoundLimitError } from '../packages/agent-sdk/src/turn'
 import type { CanonicalModelMessage, PreparedModelCall } from '../packages/agent-sdk/src/model'
-import type { ExecutionAdmissionCoordinator } from '../packages/agent-sdk/src/executionAdmission'
-import type { SafetyPermitStore } from '../packages/agent-sdk/src/safetyPermit'
+import type { ExecutionPermitStore } from '../packages/agent-sdk/src/executionPermit'
 import {
   buildThinkingWireParams,
   consumeBaselineEffortAudit,
@@ -92,9 +91,6 @@ import {
   effectiveMaxTokensForBuiltinToolLoop,
   TOOL_LOOP_MAX_TOKENS_WITH_BUILTIN_TOOLS_MIN
 } from '../src/shared/llm/toolLoopMaxTokens'
-import {
-  releaseAllWritePathsForSession
-} from './toolWriteConflict'
 import { computeDeferredPlan, computeEffectiveToolsWithExposureApproval } from './effectiveTools'
 import { requestImExposureApproval } from './remote/imIngressApprovalPrompt'
 import { requireAutomationShellWorkingDirectory } from './toolsConfigRuntime'
@@ -126,7 +122,6 @@ export function getFileStateCacheForSession(sessionId: string): FileStateCache {
 
 export function clearSessionToolResources(sessionId: string): void {
   fileCaches.delete(sessionId)
-  releaseAllWritePathsForSession(sessionId)
   clearBrowserSessionTrust(sessionId)
   clearBrowserSessionActTrust(sessionId)
   try {
@@ -192,8 +187,7 @@ export type RunToolChatSessionArgs = {
   invocationLeaseState?: { current?: import('./runtime/agentRuntime').InvocationLeaseLike }
   approvalAdmission?: import('./runtime/agentRuntime').ApprovalAdmissionLike
   toolRevocations?: AgentHostPorts['toolRevocations']
-  executionAdmission?: ExecutionAdmissionCoordinator
-  safetyPermits?: SafetyPermitStore
+  safetyPermits?: ExecutionPermitStore
   history?: AgentHostPorts['history']
   hostHistory?: import('../packages/agent-sdk/src/history').HistoryPort
   appendHistoryEvents?: (events: readonly Readonly<{ kind: HistoryEvent['kind']; payload: unknown }>[]) => Promise<void>
@@ -450,8 +444,7 @@ function expandInvocation(invocation: AgentInvocation, ports: AgentHostPorts): R
     invocationRuntime: ports.invocationRuntime,
     approvalAdmission: ports.approvalAdmission,
     toolRevocations: ports.toolRevocations,
-    executionAdmission: ports.executionAdmission as ExecutionAdmissionCoordinator | undefined,
-    safetyPermits: ports.safetyPermits as SafetyPermitStore | undefined,
+    safetyPermits: ports.safetyPermits as ExecutionPermitStore | undefined,
     history: ports.history,
     sessionId: invocation.session.sessionId,
     turnId: invocation.trace.turnId,

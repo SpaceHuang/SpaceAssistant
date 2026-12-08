@@ -13,13 +13,11 @@ import {
   IM_CONFIRM_USAGE_HINT,
   parseImConfirmReply
 } from '../remote/imConfirmReply'
-import { addTrustedCommand } from '../shell/shellCommandTrust'
 import type { AppDatabase } from '../database'
-import { ImChannel, type ImCommitResult, type ImPendingConfirm } from '../confirmation/imChannel'
+import { ImChannel, commitImConfirmationAction, tryAddImShellTrust, type ImCommitResult, type ImPendingConfirm } from '../confirmation/imChannel'
 import { formatMcpConfirmPromptDetails } from '../confirmation/mcpConfirmPrompt'
 import { getSecurityAuditLog } from '../confirmation/audit'
 import { recordUserAnswerFromMemoryTiers } from '../confirmation/decisionCacheWriter'
-import { reserveConfirmationSubmission, commitConfirmationSubmissionWithWork, reconcileConfirmationSubmission, ConfirmationCommitRolledBackError, ConfirmationCommitUnknownError } from '../confirmation/persistentConfirmationCommit'
 import { requireWeChatSentMessageId, type WeChatReplyBot } from './weChatReplyService'
 import type { PromptSendResult } from '../confirmation/promptSend'
 import { recordRemoteTrackConfirmationState } from '../database/remoteTrackStore'
@@ -97,7 +95,7 @@ export class WeChatImChannel extends ImChannel {
           return requireWeChatSentMessageId(result)
         })
       },
-      onTrust: (entry) => tryAddWeChatShellTrust(deps.db, entry),
+      onTrust: (entry) => tryAddImShellTrust(deps.db, entry, 'im-wechat'),
       onTrackConfirmationChild: (entry, state) => {
         if (!deps.db || !entry.trackId || !entry.trackAttributionEventId) throw new Error('WECHAT_TRACK_CONFIRMATION_LINK_REQUIRED')
         recordRemoteTrackConfirmationState(deps.db, {
@@ -170,65 +168,25 @@ export class WeChatImChannel extends ImChannel {
   }
 }
 
-export function commitWeChatAction(db: AppDatabase | undefined, entry: ImPendingConfirm, action: { kind: 'trust' | 'memory' | 'decision'; tier?: import('../../src/shared/confirmation/types').MemoryTier; approved: boolean }, getGeneration?: (channel: 'feishu' | 'wechat') => number): ImCommitResult {
-  if (!db) return false
-  // IM 授权必须绑定创建确认项时的代际；历史/损坏 pending 没有代际时一律拒绝，
-  // 不能用默认值把撤销前的旧消息重新变成可提交授权。
-  if (entry.authorizationGeneration == null || !getGeneration) return false
-  if (Date.now() >= entry.expiresAt) return false
-  if (entry.authorizationGeneration !== getGeneration('wechat')) return false
-  const revision = (entry.commitRevision ?? 0) + 1
-  const plan = { submissionId: `im:${entry.id}`, confirmId: entry.confirmId ?? entry.id, sessionId: entry.sessionId, ownerId: entry.matchKey ?? entry.sessionId, generation: entry.authorizationGeneration, revision, action: action.approved ? 'approved' as const : 'denied' as const, memory: action.kind === 'memory' ? 'written' as const : 'none' as const }
-  try {
-    // 先 reserve，再推进内存 revision；过期/撤销/校验失败不会制造 revision 空洞。
-    const reserved = reserveConfirmationSubmission(db, plan)
-    if (reserved?.kind === 'committed') {
-      entry.commitRevision = revision
-      return { committed: true }
+export function commitWeChatAction(
+  db: AppDatabase | undefined,
+  entry: ImPendingConfirm,
+  action: { kind: 'trust' | 'memory' | 'decision'; tier?: import('../../src/shared/confirmation/types').MemoryTier; approved: boolean },
+  getGeneration?: (channel: 'feishu' | 'wechat') => number
+): ImCommitResult {
+  return commitImConfirmationAction({
+    channel: 'wechat',
+    db,
+    entry,
+    action,
+    getGeneration,
+    onTrustCommitted: (committedEntry) => {
+      logWeChatCliEvent('info', 'wechat.trust.add', {
+        confirmId: committedEntry.id,
+        commandPreview: String(committedEntry.toolInput?.command ?? '').slice(0, 80)
+      })
     }
-    if (reserved?.kind === 'unknown') {
-      entry.commitRevision = revision
-      return reconcileWeChatUnknown(db, plan.submissionId)
-    }
-    if (reserved?.kind === 'not-committed') return { committed: false, canResubmit: reserved.canResubmit }
-    entry.commitRevision = revision
-    const deferredAudits: import('../../src/shared/confirmation/types').SecurityAuditEvent[] = []
-    const receipt = commitConfirmationSubmissionWithWork(db, plan, () => {
-      if (Date.now() >= entry.expiresAt) throw new Error('confirmation-expired')
-      if (action.kind === 'decision') return
-      const ok = action.kind === 'trust'
-        ? tryAddWeChatShellTrust(db, entry)
-        : Boolean(action.tier && recordUserAnswerFromMemoryTiers({ db, audit: { record: (event) => deferredAudits.push(event) }, lane: 'wechat', sessionId: entry.sessionId, key: action.tier.key, memoryTiers: entry.memoryTiers, answererKind: 'user', source: 'user-confirm' }) === undefined)
-      if (!ok) throw new Error('confirmation-authority-write-failed')
-    }, `confirm:im:${entry.id}`, 1, () => { if (Date.now() >= entry.expiresAt) throw new Error('confirmation-expired') })
-    if (receipt.kind === 'committed') {
-      deferredAudits.forEach((event) => getSecurityAuditLog().record(event))
-      if (action.kind === 'trust') logWeChatCliEvent('info', 'wechat.trust.add', { confirmId: entry.id, commandPreview: String(entry.toolInput?.command ?? '').slice(0, 80) })
-    }
-    if (receipt.kind === 'committed') return { committed: true }
-    if (receipt.kind === 'unknown') return reconcileWeChatUnknown(db, plan.submissionId)
-    return { committed: false, canResubmit: receipt.canResubmit }
-  } catch (error) {
-    if (error instanceof ConfirmationCommitUnknownError) return reconcileWeChatUnknown(db, plan.submissionId)
-    if (error instanceof ConfirmationCommitRolledBackError) return { committed: false, canResubmit: Date.now() < entry.expiresAt }
-    return false
-  }
-}
-
-function reconcileWeChatUnknown(db: AppDatabase, submissionId: string): ImCommitResult {
-  const settled = reconcileConfirmationSubmission(db, submissionId)
-  if (settled?.outcome === 'committed') return { committed: true }
-  if (settled?.outcome === 'rolled_back') return { committed: false, canResubmit: true }
-  return { committed: false, unknown: true }
-}
-
-function tryAddWeChatShellTrust(db: AppDatabase | undefined, pending: ImPendingConfirm): boolean {
-  if (pending.toolName !== 'run_shell' || !db) return false
-  const command = typeof pending.toolInput?.command === 'string' ? pending.toolInput.command : ''
-  if (!command.trim()) return false
-  const added = addTrustedCommand(db, command, { source: 'im-wechat' })
-  if (!added) return false
-  return true
+  })
 }
 
 /** 微信 Y/N 确认提示文案（5 分钟有效）。 */

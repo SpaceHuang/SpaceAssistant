@@ -4,13 +4,11 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { CapabilityRegistry } from '../../packages/agent-sdk/src/capability'
-import { InMemoryExecutionAdmissionCoordinator } from '../../packages/agent-sdk/src/executionAdmission'
 import { ModelProviderRegistry } from '../../packages/agent-sdk/src/model'
 import { SafetyGate } from '../../packages/agent-sdk/src/safetyGate'
-import { InMemorySafetyPermitStore } from '../../packages/agent-sdk/src/safetyPermit'
+import { InMemoryExecutionPermitStore } from '../../packages/agent-sdk/src/executionPermit'
 import { InvocationHistoryWriter, MemoryHistory } from '../../packages/agent-sdk/src/history'
 import { runHostedAgentTurn } from '../../packages/agent-sdk/src/turn'
-import { createAgentSdkTurnDispatch } from '../tools/agentSdkTurnDispatch'
 import { createRegisteredAgentTurnTools } from '../tools/registeredAgentTurnTools'
 import { definePlannedTool, TypedToolRegistry } from '../tools/plannedToolRegistry'
 import { createAgentSdkSafetyPolicy } from '../confirmation/agentSdkSafetyPolicy'
@@ -52,9 +50,7 @@ function baseDependencies() {
   } })
   const capabilities = new CapabilityRegistry()
   capabilities.define('req-host', [])
-  const permits = new InMemorySafetyPermitStore()
-  const admission = new InMemoryExecutionAdmissionCoordinator()
-  const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } })
+  const permits = new InMemoryExecutionPermitStore()  const safetyGate = new SafetyGate({ capabilities, permitStore: permits, policy: { evaluate: async () => ({ kind: 'deny' as const, reasonCode: 'POLICY_DENY' as const }) } })
   return {
     invocationId: 'req-host',
     turnId: 'turn-host',
@@ -63,9 +59,7 @@ function baseDependencies() {
     authorizedToolNames: new Set(['lookup']),
     onProviderStart,
     toolRegistry: { get: vi.fn((name: string) => name === 'lookup' ? { name } : undefined) },
-    permits,
-    admission,
-    capabilities,
+    permits,    capabilities,
     safetyGate,
     history: new MemoryHistory(),
     prepareTool: vi.fn(async () => { throw new Error('unused') }),
@@ -819,7 +813,7 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
 
   it('reuses the committed proposal stepId for tool result projections on initialResponse handoff', async () => {
     const deps = baseDependencies()
-    const runtime = createAgentRuntime({ safetyPermits: deps.permits, executionAdmission: deps.admission, modelProviders: deps.providerRegistry })
+    const runtime = createAgentRuntime({ safetyPermits: deps.permits, modelProviders: deps.providerRegistry })
     setDefaultAgentRuntime(runtime)
     const toolCall = { id: 'legacy-tool-call', name: 'lookup', input: { query: 'plan' } }
     const assistantMessage = { role: 'assistant' as const, content: [], toolCalls: [toolCall] }
@@ -907,13 +901,10 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
       plan: async (input) => { events.push('plan'); return input },
       validate: async () => { events.push('validate') }, execute
     }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const callAuthorization = new Map<string, string>()
+    const permits = new InMemoryExecutionPermitStore()    const callAuthorization = new Map<string, string>()
     const gateCalls: string[] = []
     const registered = createRegisteredAgentTurnTools({
-      requestId: deps.invocationId, turnId: deps.turnId, registry: typedRegistry, permits, admission,
-      createExecutionContext: () => ({ workDir: '/workspace', sessionId: 'session-host' } as never),
+      requestId: deps.invocationId, turnId: deps.turnId, registry: typedRegistry, permits, createExecutionContext: () => ({ workDir: '/workspace', sessionId: 'session-host' } as never),
       resolveAuthorizationVersion: (call) => callAuthorization.get(call.toolCallId) ?? 'policy-v1',
       mapExecutionResult: (result) => ({ output: result })
     })
@@ -935,9 +926,7 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
     Object.assign(deps, {
       toolRegistry: typedRegistry,
       capabilities: deps.capabilities,
-      permits,
-      admission,
-      safetyGate,
+      permits,      safetyGate,
       prepareTool: async (call: Parameters<typeof registered.prepareTool>[0], stage: Parameters<typeof registered.prepareTool>[1]) => {
         const binding = await registered.prepareTool(call, stage)
         callAuthorization.set(call.toolCallId, binding.authorizationVersion)
@@ -958,8 +947,8 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
     expect(events).toEqual(['plan', 'validate', 'validate', 'execute'])
     expect(gateCalls).toEqual(['initial-compat', 'recheck'])
     expect(execute).toHaveBeenCalledOnce()
-    expect(admission.executorEntries).toBe(1)
-    expect(admission.activeLeaseCount(deps.invocationId, deps.invocationId)).toBe(0)
+    expect(permits.executorEntries).toBe(1)
+    expect(permits.activeLeaseCount(deps.invocationId, deps.invocationId)).toBe(0)
     await expect(deps.history.read(deps.invocationId)).resolves.toMatchObject({ events: expect.arrayContaining([expect.objectContaining({ kind: 'tool-call-started' }), expect.objectContaining({ kind: 'tool-call-finished' })]) })
   })
 
@@ -978,11 +967,8 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
       return { success: false, error: 'SCRIPT_CANCELLED' }
     })
     typedRegistry.register(createRunScriptRegisteredTool({ name: 'run_script', execute: executor } as never))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const registered = createRegisteredAgentTurnTools({
-      requestId: deps.invocationId, turnId: deps.turnId, registry: typedRegistry, permits, admission,
-      toolRevocations: revocations,
+    const permits = new InMemoryExecutionPermitStore()    const registered = createRegisteredAgentTurnTools({
+      requestId: deps.invocationId, turnId: deps.turnId, registry: typedRegistry, permits, toolRevocations: revocations,
       createExecutionContext: () => ({
         workDir: '/workspace', userDataDir: '/tmp',
         toolsConfig: { scriptTimeout: 10, pythonPath: 'python', scriptInterpreterPaths: {} }
@@ -1016,8 +1002,7 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
     })
     deps.capabilities.define(deps.invocationId, ['run_script'])
     Object.assign(deps, {
-      toolRegistry: typedRegistry, permits, admission,
-      safetyGate: new SafetyGate({ capabilities: deps.capabilities, permitStore: permits, policy }),
+      toolRegistry: typedRegistry, permits, safetyGate: new SafetyGate({ capabilities: deps.capabilities, permitStore: permits, policy }),
       prepareTool: registered.prepareTool, discardPreparedTool: registered.discardPreparedTool,
       toolExecution: registered.toolExecution, toolResourceKeys: registered.toolResourceKeys
     })
@@ -1054,7 +1039,7 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
     expect(executor).toHaveBeenCalledOnce()
     expect(executorSignal?.aborted).toBe(true)
     expect(providerCalls).toEqual(['tool-call'])
-    expect(admission.activeLeaseCount(deps.invocationId, deps.invocationId)).toBe(0)
+    expect(permits.activeLeaseCount(deps.invocationId, deps.invocationId)).toBe(0)
     expect(snapshot.events.map((event) => event.kind)).toContain('tool-call-started')
     expect(snapshot.events).toContainEqual(expect.objectContaining({ kind: 'tool-call-finished', payload: expect.objectContaining({ executionOutcome: 'unknown-after-dispatch', executorEntry: 'entered', invocationDisposition: 'authorization-invalidated' }) }))
     expect(snapshot.events.at(-1)).toMatchObject({
@@ -1068,11 +1053,8 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
     const typedRegistry = new TypedToolRegistry()
     const execute = vi.fn(async () => ({ success: true }))
     typedRegistry.register(definePlannedTool({ name: 'write_file', parseInput: (raw) => raw as { path: string }, plan: async (input) => input, execute }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const registered = createRegisteredAgentTurnTools({
-      requestId: deps.invocationId, turnId: deps.turnId, registry: typedRegistry, permits, admission,
-      createExecutionContext: () => ({ workDir: '/workspace', sessionId: 'session-host' } as never), resolveAuthorizationVersion: () => 'policy-v1'
+    const permits = new InMemoryExecutionPermitStore()    const registered = createRegisteredAgentTurnTools({
+      requestId: deps.invocationId, turnId: deps.turnId, registry: typedRegistry, permits, createExecutionContext: () => ({ workDir: '/workspace', sessionId: 'session-host' } as never), resolveAuthorizationVersion: () => 'policy-v1'
     })
     const gateResult = {
       decision: { type: 'require-confirm' as const, ruleId: 'human-approval', answerer: 'user' as const, riskLevel: 'medium' as const, facts: { toolName: 'write_file', actionClass: 'write' as const, baseRiskLevel: 'medium' as const, signals: [], summary: { text: 'write' } }, memoryTiers: [], timeoutMs: 1000 },
@@ -1093,14 +1075,14 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
       (async function* () { yield { type: 'text-delta' as const, text: 'done' }; yield { type: 'usage' as const, inputTokens: 1, outputTokens: 1 }; yield { type: 'finish' as const, reason: 'stop' } })()
     ]
     deps.providerRegistry.register(route, { providerId: 'test-provider', stream: () => rounds.shift()! })
-    Object.assign(deps, { toolRegistry: typedRegistry, permits, admission, safetyGate, confirmation, prepareTool: registered.prepareTool, discardPreparedTool: registered.discardPreparedTool, toolExecution: registered.toolExecution, toolResourceKeys: registered.toolResourceKeys })
+    Object.assign(deps, { toolRegistry: typedRegistry, permits, safetyGate, confirmation, prepareTool: registered.prepareTool, discardPreparedTool: registered.discardPreparedTool, toolExecution: registered.toolExecution, toolResourceKeys: registered.toolResourceKeys })
 
     const result = await runHostedAgentTurn({ host: createHostedAgentTurnHost(deps), invocationId: deps.invocationId, turnId: deps.turnId, routeId: deps.routeId,
       request: { messages: [{ role: 'user', content: 'write' }], maxTokens: 128, tools: [{ name: 'write_file', description: 'write', inputSchema: {} }] } })
 
     expect(result.text).toBe('done')
     expect(execute).toHaveBeenCalledOnce()
-    expect(admission.executorEntries).toBe(1)
+    expect(permits.executorEntries).toBe(1)
   })
 
   it('authorizes a sanitized provider tool alias only when it resolves to a registered internal capability', async () => {
@@ -1128,11 +1110,8 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
       name: 'lookup.internal', parseInput: (raw) => raw as { query: string },
       plan: async (input) => input, validate: async () => undefined, execute
     }))
-    const permits = new InMemorySafetyPermitStore()
-    const admission = new InMemoryExecutionAdmissionCoordinator()
-    const registered = createRegisteredAgentTurnTools({
-      requestId: deps.invocationId, turnId: deps.turnId, registry: typedRegistry, permits, admission,
-      resolveRegisteredToolName: (name) => name === 'lookup_internal' ? 'lookup.internal' : name,
+    const permits = new InMemoryExecutionPermitStore()    const registered = createRegisteredAgentTurnTools({
+      requestId: deps.invocationId, turnId: deps.turnId, registry: typedRegistry, permits, resolveRegisteredToolName: (name) => name === 'lookup_internal' ? 'lookup.internal' : name,
       createExecutionContext: () => ({ workDir: '/workspace', sessionId: 'session-host' }),
       resolveAuthorizationVersion: () => 'policy-v1',
       mapExecutionResult: (result) => ({ output: result })
@@ -1158,7 +1137,7 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
     ]
     deps.providerRegistry.register(route, { providerId: 'test-provider', stream: () => rounds.shift()! })
     Object.assign(deps, {
-      toolRegistry: typedRegistry, permits, admission, safetyGate,
+      toolRegistry: typedRegistry, permits, safetyGate,
       resolveRegisteredToolName: (name: string) => name === 'lookup_internal' ? 'lookup.internal' : name,
       prepareTool: registered.prepareTool, discardPreparedTool: registered.discardPreparedTool,
       toolExecution: registered.toolExecution, toolResourceKeys: registered.toolResourceKeys
@@ -1172,7 +1151,7 @@ describe('Desktop Hosted AgentTurnHost composition', () => {
     expect(result.text).toBe('found')
     expect(gateNames).toEqual(['lookup.internal', 'lookup.internal'])
     expect(execute).toHaveBeenCalledOnce()
-    expect(admission.executorEntries).toBe(1)
+    expect(permits.executorEntries).toBe(1)
   })
 
   it('fails closed when a security-critical Hosted port is missing', () => {

@@ -4,10 +4,16 @@ import { getDbConnection, type AppDatabase } from '../database/sqliteStore'
 import { appendRemoteTrackEvent, applyRemoteTrackLifecycleEvent } from '../database/remoteTrackStore'
 import { recordRemoteTrackRuntimeDiagnostic } from '../database/remoteTrackRuntimeDiagnosticStore'
 import { runInTransaction } from '../database/transaction'
-import type { DeferredTodoCapacityLifecycle } from './deferredTodoCapacity'
 import { readImPolicySnapshot } from './imPolicyStore'
 
 export const DEFAULT_DEFERRED_TODO_TTL_MS = 24 * 60 * 60_000
+export const DEFAULT_DEFERRED_TODO_SESSION_LIMIT = 5
+export const DEFAULT_DEFERRED_TODO_IDENTITY_LIMIT = 10
+
+export interface DeferredTodoCapacityLimits {
+  sessionLimit?: number
+  identityLimit?: number
+}
 
 export type DeferredTodoRecord = DeferredTodo & {
   channel: 'feishu' | 'wechat'
@@ -15,6 +21,8 @@ export type DeferredTodoRecord = DeferredTodo & {
   ownerId: string
   authorizationEpoch: number
   rule: { ruleId: string; factsHash: string }
+  checkpointId?: string
+  checkpointWorkflowRevision?: number
   createdAt: number
   expiresAt: number
   updatedAt: number
@@ -42,6 +50,7 @@ type TodoRow = {
   authorization_epoch: number; rule_id: string; facts_hash: string; workflow_id: string; task_id: string; step_id: string
   plan_revision: number; origin_session_id: string; track_id: string | null; state: DeferredTodoStatus; created_at: number; expires_at: number; updated_at: number
   policy_behavior_version: string | null; policy_revision: number | null; policy_epoch: number | null
+  checkpoint_id: string | null; checkpoint_workflow_revision: number | null
 }
 
 function rowToTodo(row: TodoRow): DeferredTodoRecord {
@@ -53,6 +62,8 @@ function rowToTodo(row: TodoRow): DeferredTodoRecord {
     ...(row.policy_behavior_version !== null ? { policyBehaviorVersion: row.policy_behavior_version } : {}),
     ...(row.policy_revision !== null ? { policyRevision: row.policy_revision } : {}),
     ...(row.policy_epoch !== null ? { policyEpoch: row.policy_epoch } : {}),
+    ...(row.checkpoint_id !== null ? { checkpointId: row.checkpoint_id } : {}),
+    ...(row.checkpoint_workflow_revision !== null ? { checkpointWorkflowRevision: row.checkpoint_workflow_revision } : {}),
     status: row.state, createdAt: row.created_at, expiresAt: row.expires_at,
     updatedAt: row.updated_at
   }
@@ -60,7 +71,7 @@ function rowToTodo(row: TodoRow): DeferredTodoRecord {
 
 const TODO_COLUMNS = `todo_id,invocation_id,channel,identity_key,owner_id,authorization_epoch,rule_id,facts_hash,
   workflow_id,task_id,step_id,plan_revision,origin_session_id,state,created_at,expires_at,updated_at,track_id,
-  policy_behavior_version,policy_revision,policy_epoch`
+  policy_behavior_version,policy_revision,policy_epoch,checkpoint_id,checkpoint_workflow_revision`
 
 function isAuthorized(todo: DeferredTodoRecord, context: DeferredTodoAuthorization): boolean {
   return todo.channel === context.channel && todo.identityKey === context.identityKey && todo.ownerId === context.ownerId
@@ -86,7 +97,9 @@ function validateCreate(input: CreateDeferredTodoInput, expiresAt: number): void
   }
 }
 
-export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: DeferredTodoCapacityLifecycle } = {}) {
+export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: unknown; capacityLimits?: DeferredTodoCapacityLimits } = {}) {
+  const sessionLimit = options.capacityLimits?.sessionLimit ?? DEFAULT_DEFERRED_TODO_SESSION_LIMIT
+  const identityLimit = options.capacityLimits?.identityLimit ?? DEFAULT_DEFERRED_TODO_IDENTITY_LIMIT
   // 压缩换入会整体替换底层 DatabaseSync：连接必须每函数入口现取，禁止工厂期捕获进闭包
   const liveConn = () => getDbConnection(db)
 
@@ -113,8 +126,11 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
   function transition(todoId: string, from: DeferredTodoStatus, to: DeferredTodoStatus, now: number): boolean {
     const conn = liveConn()
     const linked = conn.prepare('SELECT track_id FROM deferred_todos WHERE todo_id=?').get(todoId) as { track_id: string | null } | undefined
-    const changed = conn.prepare('UPDATE deferred_todos SET state=?,updated_at=? WHERE todo_id=? AND state=?')
-      .run(to, now, todoId, from)
+    const changed = to === 'invalidated'
+      ? conn.prepare('UPDATE deferred_todos SET state=?,policy_behavior_version=NULL,updated_at=? WHERE todo_id=? AND state=?')
+          .run(to, now, todoId, from)
+      : conn.prepare('UPDATE deferred_todos SET state=?,updated_at=? WHERE todo_id=? AND state=?')
+          .run(to, now, todoId, from)
     if (Number(changed.changes) === 1) {
       if (linked?.track_id) {
         conn.prepare(`INSERT INTO remote_track_children(track_id,child_kind,child_id,state,updated_at)
@@ -133,22 +149,19 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
         }
       }
       db.save()
-      if (to === 'consumed' || to === 'invalidated' || to === 'expired') {
-        const todo = find(todoId)
-        if (todo) options.capacity?.releaseByInvocation(todo.invocationId, now)
-      }
     }
     return Number(changed.changes) === 1
   }
 
-  return {
-    create(input: CreateDeferredTodoInput): { ok: true; todo: DeferredTodoRecord; duplicate: boolean } {
+  function tryCreate(input: CreateDeferredTodoInput): { ok: true; todo: DeferredTodoRecord; duplicate: boolean } | { ok: false; reason: 'session_limit' | 'identity_limit' } {
       const expiresAt = input.expiresAt ?? input.createdAt + (input.ttlMs ?? DEFAULT_DEFERRED_TODO_TTL_MS)
       validateCreate(input, expiresAt)
       const conn = liveConn()
-      let result: { ok: true; todo: DeferredTodoRecord; duplicate: boolean }
+      let result: { ok: true; todo: DeferredTodoRecord; duplicate: boolean } | { ok: false; reason: 'session_limit' | 'identity_limit' }
       try {
         result = runInTransaction(conn, () => {
+        const now = input.updatedAt ?? input.createdAt
+        conn.prepare("UPDATE deferred_todos SET state='expired',updated_at=? WHERE state='pending' AND expires_at<=?").run(now, now)
         const prior = findByInvocation(input.invocationId)
         if (prior) {
           const sameBinding = prior.channel === input.channel && prior.identityKey === input.identityKey && prior.ownerId === input.ownerId
@@ -159,8 +172,15 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
           if (!sameBinding) throw new Error('DEFERRED_TODO_INVOCATION_BINDING_CONFLICT')
           return { ok: true as const, todo: prior, duplicate: true }
         }
+        const sessionCount = conn.prepare(`SELECT COUNT(*) AS count FROM deferred_todos
+          WHERE origin_session_id=? AND identity_key=? AND state IN ('pending','dispatching') AND expires_at>?`)
+          .get(input.originSessionId, input.identityKey, now) as { count: number }
+        if (sessionCount.count >= sessionLimit) return { ok: false as const, reason: 'session_limit' as const }
+        const identityCount = conn.prepare(`SELECT COUNT(*) AS count FROM deferred_todos
+          WHERE identity_key=? AND state IN ('pending','dispatching') AND expires_at>?`)
+          .get(input.identityKey, now) as { count: number }
+        if (identityCount.count >= identityLimit) return { ok: false as const, reason: 'identity_limit' as const }
         const todoId = input.todoId || randomUUID()
-        const now = input.updatedAt ?? input.createdAt
         let policyFence: { policyBehaviorVersion: string; policyRevision: number; policyEpoch: number } | undefined
         const hasSharedPolicy = conn.prepare("SELECT 1 FROM policy_behavior_snapshots WHERE domain='im'").get() !== undefined
         if (hasSharedPolicy) {
@@ -170,11 +190,12 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
           policyFence = { policyBehaviorVersion: snapshot.policyBehaviorVersion,
             policyRevision: snapshot.revision, policyEpoch: epoch.epoch }
         }
-        conn.prepare(`INSERT INTO deferred_todos(${TODO_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        conn.prepare(`INSERT INTO deferred_todos(${TODO_COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
           todoId, input.invocationId, input.channel, input.identityKey, input.ownerId, input.authorizationEpoch,
           input.rule.ruleId, input.rule.factsHash, input.workflowId, input.taskId, input.stepId, input.planRevision,
           input.originSessionId, 'pending', input.createdAt, expiresAt, now, input.trackId ?? null,
-          policyFence?.policyBehaviorVersion ?? null, policyFence?.policyRevision ?? null, policyFence?.policyEpoch ?? null
+          policyFence?.policyBehaviorVersion ?? null, policyFence?.policyRevision ?? null, policyFence?.policyEpoch ?? null,
+          input.checkpointId ?? null, input.checkpointWorkflowRevision ?? null
         )
         if (input.trackId) {
           const track = conn.prepare('SELECT state FROM remote_tracks WHERE track_id=?').get(input.trackId) as { state: string } | undefined
@@ -211,9 +232,31 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
         }
         throw error
       }
-      if (!result.duplicate) db.save()
+      if (result.ok && !result.duplicate) db.save()
+      return result
+  }
+
+  return {
+    tryCreate,
+    create(input: CreateDeferredTodoInput): { ok: true; todo: DeferredTodoRecord; duplicate: boolean } {
+      const result = tryCreate(input)
+      if (!result.ok) throw new Error(`DEFERRED_TODO_CAPACITY_EXCEEDED:${result.reason}`)
       return result
     },
+    setCheckpoint(invocationId: string, checkpoint: { checkpointId: string; workflowRevision: number }, now = Date.now()): boolean {
+      const changed = liveConn().prepare(
+        'UPDATE deferred_todos SET checkpoint_id=?,checkpoint_workflow_revision=?,updated_at=? WHERE invocation_id=?'
+      ).run(checkpoint.checkpointId, checkpoint.workflowRevision, now, invocationId)
+      if (Number(changed.changes) === 1) db.save()
+      return Number(changed.changes) === 1
+    },
+    authorizeResume(invocationId: string): boolean {
+      const row = liveConn().prepare(
+        "SELECT 1 FROM deferred_todos WHERE invocation_id=? AND checkpoint_id IS NOT NULL AND state IN ('pending','dispatching')"
+      ).get(invocationId)
+      return row !== undefined
+    },
+    findByInvocation,
 
     get(todoId: string, context: DeferredTodoAuthorization, now = Date.now()): DeferredTodoRecord | null {
       const todo = find(todoId)
@@ -228,17 +271,16 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
     },
 
     listInvalidatedByPolicyChange(channel: 'feishu' | 'wechat'): DeferredTodoRecord[] {
-      const rows = liveConn().prepare(`SELECT t.todo_id FROM deferred_todos t
-        JOIN policy_deferred_todos p ON p.todo_id=t.todo_id
-        WHERE t.channel=? AND t.state='invalidated' AND p.domain='im' AND p.status='invalidated'
-          AND t.policy_behavior_version IS NOT NULL AND t.policy_revision IS NOT NULL AND t.policy_epoch IS NOT NULL
-        ORDER BY t.created_at,t.todo_id`).all(channel) as Array<{ todo_id: string }>
+      const rows = liveConn().prepare(`SELECT todo_id FROM deferred_todos
+        WHERE channel=? AND state='invalidated'
+          AND policy_behavior_version IS NOT NULL AND policy_revision IS NOT NULL AND policy_epoch IS NOT NULL
+        ORDER BY created_at,todo_id`).all(channel) as Array<{ todo_id: string }>
       return rows.map(({ todo_id }) => find(todo_id)).filter((todo): todo is DeferredTodoRecord => todo !== null)
     },
 
-    completePolicyInvalidation(todoId: string): boolean {
-      const changed = liveConn().prepare("UPDATE policy_deferred_todos SET status='completed' WHERE todo_id=? AND domain='im' AND status='invalidated'")
-        .run(todoId)
+    completePolicyInvalidation(todoId: string, now = Date.now()): boolean {
+      const changed = liveConn().prepare("UPDATE deferred_todos SET state='expired',updated_at=? WHERE todo_id=? AND state='invalidated'")
+        .run(now, todoId)
       if (Number(changed.changes) === 1) db.save()
       return Number(changed.changes) === 1
     },
@@ -273,12 +315,6 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
         const updated = conn.prepare("UPDATE deferred_todos SET state='invalidated',updated_at=? WHERE todo_id=? AND state='consumed'")
           .run(now, todoId)
         if (Number(updated.changes) !== 1) return false
-        // A policy commit can race with a todo that has already moved to consumed,
-        // so it may not have created the compact policy index row for this todo.
-        // This method is reached only after the executor proves the call did not start.
-        const policy = conn.prepare(`INSERT INTO policy_deferred_todos(todo_id,domain,status) VALUES(?,'im','invalidated')
-          ON CONFLICT(todo_id) DO UPDATE SET status='invalidated' WHERE policy_deferred_todos.domain='im'`).run(todoId)
-        if (Number(policy.changes) !== 1) throw new Error('DEFERRED_POLICY_REQUEUE_FENCE_MISSING')
         if (todo.trackId) {
           conn.prepare(`UPDATE remote_track_children SET state='invalidated',updated_at=?
             WHERE track_id=? AND child_kind='async-todo' AND child_id=?`).run(now, todo.trackId, todoId)
@@ -303,9 +339,6 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
         if (!todo || todo.status !== 'invalidated' || !isAuthorized(todo, previous) || todo.expiresAt <= now ||
           !todo.policyBehaviorVersion || typeof todo.policyRevision !== 'number' || !Number.isSafeInteger(todo.policyRevision) ||
           typeof todo.policyEpoch !== 'number' || !Number.isSafeInteger(todo.policyEpoch)) return null
-        const policyInvalidation = conn.prepare("SELECT 1 FROM policy_deferred_todos WHERE todo_id=? AND domain='im' AND status='invalidated'")
-          .get(todoId)
-        if (!policyInvalidation) return null
         const snapshot = readImPolicySnapshot(conn, { supportedBehaviorVersions: ['im-v1.6', 'im-standard-v2'] })
         const epoch = conn.prepare("SELECT epoch FROM policy_authorization_epochs WHERE domain='im'").get() as { epoch?: number } | undefined
         if (!epoch || typeof epoch.epoch !== 'number' || !Number.isSafeInteger(epoch.epoch) || snapshot.revision <= todo.policyRevision ||
@@ -315,7 +348,6 @@ export function createDeferredTodoStore(db: AppDatabase, options: { capacity?: D
           .run(nextRule.ruleId, nextRule.factsHash, snapshot.policyBehaviorVersion, snapshot.revision, epoch.epoch,
             now, todoId, previous.rule.ruleId, previous.rule.factsHash)
         if (Number(changed.changes) !== 1) return null
-        conn.prepare("UPDATE policy_deferred_todos SET status='active' WHERE todo_id=? AND domain='im' AND status='invalidated'").run(todoId)
         if (todo.trackId) {
           conn.prepare(`UPDATE remote_track_children SET state='pending',updated_at=?
             WHERE track_id=? AND child_kind='async-todo' AND child_id=?`).run(now, todo.trackId, todoId)

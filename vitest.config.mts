@@ -36,8 +36,8 @@ export default defineConfig({
           pool: process.platform === 'darwin' ? 'threads' : 'forks',
           maxWorkers: process.platform === 'darwin' ? 4 : 1,
           fileParallelism: process.platform === 'darwin',
-          // electron 项目专属第二 setup:脚本安全解析服务初始化(§2.3 归属约束)+ 默认 runtime 装配(batch3)
-          setupFiles: ['./src/test/setup.ts', './src/test/setup-electron-parser.ts', './electron/testSetup.ts']
+          // electron 项目专属第二 setup:默认 runtime 装配(batch3)
+          setupFiles: ['./src/test/setup.ts', './electron/testSetup.ts']
         }
       },
       {

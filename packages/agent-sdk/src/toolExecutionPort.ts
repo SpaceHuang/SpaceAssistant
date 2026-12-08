@@ -1,5 +1,4 @@
-import type { ExecutionAdmissionCoordinator } from './executionAdmission'
-import type { PermitBinding, PermitConsumeResult, SafetyPermitStore } from './safetyPermit'
+import type { ExecutionPermitStore, PermitBinding, PermitRejectReason } from './executionPermit'
 
 export type PermitBoundToolCall = Readonly<{ invocationId: string; toolCallId: string; toolName: string; signal?: AbortSignal }>
 const permitBoundToolExecutionPortBrand: unique symbol = Symbol('PermitBoundToolExecutionPort')
@@ -8,8 +7,7 @@ export type PermitBoundToolExecutionPort<TCall extends PermitBoundToolCall, TRes
   execute(call: TCall, permitId: string, onDispatchClaimed?: (cancel: () => void) => void | Promise<void>): Promise<TResult>
 }>
 export type ToolExecutionRejectReason =
-  | Extract<PermitConsumeResult, { ok: false }>['reason']
-  | 'REVOKED'
+  | PermitRejectReason
   | 'PERMIT_NOT_CONSUMED'
   | 'VERIFY_ONLY_UNREVIEWED_CAPABILITY'
   | 'RECOVERY_CHECKER_UNAVAILABLE'
@@ -38,8 +36,7 @@ export class ToolExecutionAfterDispatchError extends Error {
  * The execute callback must map the same prepared record to the actual builtin/MCP input.
  */
 export function createPermitBoundToolExecutionPort<TCall extends PermitBoundToolCall, TResult>(deps: {
-  permits: SafetyPermitStore
-  admission: ExecutionAdmissionCoordinator
+  permits: ExecutionPermitStore
   /** V1 hosts must explicitly opt into initial-compat until their lane is upgraded to recheck. */
   allowedPhase?: PermitBinding['phase']
   resolveExpected(call: TCall): Promise<PermitBinding>
@@ -62,7 +59,6 @@ export function createPermitBoundToolExecutionPort<TCall extends PermitBoundTool
       }
       const onAbort = () => {
         deps.permits.invalidateBinding(expected.requestId, expected.invocationId, 'cancelled')
-        deps.admission.invalidate(expected, 'cancelled')
       }
       let removeRevocationListener: () => void = () => undefined
       let removeAuthorizationListener: () => void = () => undefined
@@ -71,7 +67,6 @@ export function createPermitBoundToolExecutionPort<TCall extends PermitBoundTool
       const invalidateAuthorization = () => {
         authorizationStale = true
         deps.permits.invalidateBinding(expected.requestId, expected.invocationId, 'authorization-changed')
-        deps.admission.invalidate(expected, 'authorization-changed')
       }
       const invalidateAuthorizationIfChanged = () => {
         if (!deps.currentAuthorizationVersion) return
@@ -88,7 +83,6 @@ export function createPermitBoundToolExecutionPort<TCall extends PermitBoundTool
       try {
         removeRevocationListener = deps.subscribeRevocation?.(call, () => {
           deps.permits.invalidateBinding(expected.requestId, expected.invocationId, 'revoked')
-          deps.admission.invalidate(expected, 'revoked')
         }) ?? (() => undefined)
         removeAuthorizationListener = deps.subscribeAuthorizationChange?.(call, invalidateAuthorizationIfChanged) ?? (() => undefined)
         if (deps.isRevoked?.(call)) throw new ToolExecutionRejectedError('REVOKED')
@@ -97,19 +91,17 @@ export function createPermitBoundToolExecutionPort<TCall extends PermitBoundTool
         // A fresh gate produced this permit and its bound version matches the host's current
         // version. Remove only the policy-stale fence; cancellation and revocation stay terminal.
         deps.permits.clearAuthorizationInvalidation(expected.requestId, expected.invocationId)
-        deps.admission.clearAuthorizationInvalidation?.(expected)
         if (call.signal?.aborted) onAbort()
         else call.signal?.addEventListener('abort', onAbort, { once: true })
-        const consumed = await deps.permits.consume(permitId, expected)
-        if (!consumed.ok) throw new ToolExecutionRejectedError(consumed.reason)
-        deps.admission.markPermitConsumed(permitId, expected)
-        const dispatch = await deps.admission.beginDispatch(permitId, expected, async () =>
-          !authorizationStale && (deps.validatePrepared ? await deps.validatePrepared(call, expected) : true)
-        )
+        if (deps.validatePrepared && !(await deps.validatePrepared(call, expected))) {
+          throw new ToolExecutionRejectedError('AUTHORIZATION_STALE')
+        }
+        if (authorizationStale) throw new ToolExecutionRejectedError('AUTHORIZATION_STALE')
+        const dispatch = deps.permits.consumeAndLease(permitId, expected)
         if (!dispatch.ok) throw new ToolExecutionRejectedError(dispatch.reason)
 
         try {
-        await onDispatchClaimed?.(() => deps.admission.invalidate(expected, 'cancelled'))
+        await onDispatchClaimed?.(() => deps.permits.invalidateBinding(expected.requestId, expected.invocationId, 'cancelled'))
         } catch (error) {
           dispatch.lease.close('failed')
           throw error
@@ -137,7 +129,6 @@ export function createPermitBoundToolExecutionPort<TCall extends PermitBoundTool
           call.signal?.removeEventListener('abort', onAbort)
           removeRevocationListener()
           removeAuthorizationListener()
-          deps.admission.settle(permitId)
           deps.permits.settle(permitId)
         }
         let executor: Promise<TResult> | undefined
@@ -192,7 +183,6 @@ export function createPermitBoundToolExecutionPort<TCall extends PermitBoundTool
           call.signal?.removeEventListener('abort', onAbort)
           removeRevocationListener()
           removeAuthorizationListener()
-          deps.admission.settle(permitId)
           deps.permits.settle(permitId)
         }
       }

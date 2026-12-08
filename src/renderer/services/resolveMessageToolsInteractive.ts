@@ -44,6 +44,7 @@ export function restorePendingConfirmToolCalls(messages: Message[], pendingItems
       ...(item.startedAt !== undefined ? { startedAt: item.startedAt } : {}),
       ...(item.diff ? { confirmDiff: item.diff } : {}),
       ...(item.shellSecurityHints ? { shellSecurityHints: item.shellSecurityHints } : {}),
+      ...(item.executionIsolation ? { executionIsolation: item.executionIsolation } : {}),
       ...(item.autoApproveFallback ? { autoApproveFallback: item.autoApproveFallback } : {}),
       ...(item.currentPageUrl ? { currentPageUrl: item.currentPageUrl } : {}),
       ...(item.dangerInfo ? { dangerInfo: item.dangerInfo } : {}),

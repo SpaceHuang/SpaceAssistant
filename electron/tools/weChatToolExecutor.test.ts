@@ -16,7 +16,7 @@ vi.mock('../wechat/weChatIpc', () => ({
 import { executeWeChatReply, executeWeChatSend, inspectWeChatTaskReplyAttachment } from './weChatToolExecutor'
 import { wechatReplyExecutor, wechatSendExecutor } from './wechatExecutors'
 import { createWeChatOutboundRegisteredTools } from './wechatOutboundRegisteredTools'
-import { executeRegisteredTool } from './toolInvocationCoordinator'
+import { runRegisteredToolTest } from '../testSupport/runRegisteredToolTest'
 import { verifyDeferredWeChatAttachment } from './weChatAttachmentBinding'
 
 const confirmedSendFacts = (body: string, recipient = 'u1', sessionId = 'session-current') => ({
@@ -465,7 +465,7 @@ describe('executeWeChatSend', () => {
       } as never
     }).find(({ name }) => name === 'wechat_reply')!
 
-    const result = await executeRegisteredTool(replyTool, { text: 'Here is the requested report.', filePath: fileName }, {
+    const result = await runRegisteredToolTest(replyTool, { text: 'Here is the requested report.', filePath: fileName }, {
       requestId: 'task-attachment-request', toolUseId: 'task-attachment-call', signal: new AbortController().signal,
       executionContext: runtime as never
     }, { confirm: async () => true })
@@ -512,7 +512,7 @@ describe('executeWeChatSend', () => {
         expectedMessageId: context.remoteContext?.messageId, outboundDeliveryFacts: context.outboundDeliveryFacts
       }) } as never })
     try {
-      const result = await executeRegisteredTool(replyTool!, { text: 'Approved report', filePath: fileName }, {
+      const result = await runRegisteredToolTest(replyTool!, { text: 'Approved report', filePath: fileName }, {
         requestId: 'outside-attachment-approved', toolUseId: 'outside-attachment-call', signal: new AbortController().signal,
         userConfirmationReceipt: 'agent:approved', userConfirmationAnswerer: 'agent', executionContext: runtime as never
       } as never, { confirm: async () => true, dispatch: async (_handle, _context, execute) => execute(new AbortController().signal) })
@@ -541,7 +541,7 @@ describe('executeWeChatSend', () => {
         expectedMessageId: context.remoteContext?.messageId, outboundDeliveryFacts: context.outboundDeliveryFacts
       }) } as never })
     try {
-      await expect(executeRegisteredTool(replyTool!, { text: 'Approved report', filePath: fileName }, {
+      await expect(runRegisteredToolTest(replyTool!, { text: 'Approved report', filePath: fileName }, {
         requestId: 'outside-attachment-replaced', toolUseId: 'outside-attachment-replaced-call', signal: new AbortController().signal,
         userConfirmationReceipt: 'agent:approved', userConfirmationAnswerer: 'agent', executionContext: runtime as never
       } as never, { confirm: async () => { await fs.writeFile(fileName, 'changed after review'); return true },
@@ -565,7 +565,7 @@ describe('executeWeChatSend', () => {
     const [, replyTool] = createWeChatOutboundRegisteredTools({ send: { name: 'wechat_send', execute: vi.fn() } as never,
       reply: { name: 'wechat_reply', execute: vi.fn() } as never })
     try {
-      await expect(executeRegisteredTool(replyTool!, { text: 'Approved report', filePath: fileName }, {
+      await expect(runRegisteredToolTest(replyTool!, { text: 'Approved report', filePath: fileName }, {
         requestId: `outside-attachment-${change}`, toolUseId: `outside-attachment-${change}-call`, signal: new AbortController().signal,
         userConfirmationReceipt: 'agent:approved', userConfirmationAnswerer: 'agent', executionContext: runtime as never
       } as never, { confirm: async () => true,
@@ -666,7 +666,7 @@ describe('executeWeChatSend', () => {
       } } as never
     }).find(({ name }) => name === 'wechat_reply')!
 
-    const result = await executeRegisteredTool(replyTool, { text: 'Here is the file you requested.', filePath: fileName }, {
+    const result = await runRegisteredToolTest(replyTool, { text: 'Here is the file you requested.', filePath: fileName }, {
       requestId: `task-${extension}-approval`, toolUseId: `call-${extension}-approval`, signal: new AbortController().signal,
       userConfirmationReceipt: `human-approved-${extension}`,
       userConfirmationAnswerer: 'user',
@@ -691,7 +691,7 @@ describe('executeWeChatSend', () => {
     const runtime = { workDir, sessionId: 'session-current', remoteContext: { source: 'wechat' as const, messageId: 'm',
       userId: 'wx-owner', authOwner: 'wx-owner', originSessionId: 'session-current', currentUserMessageId: 'u',
       taskBinding: { workflowId: 'w', taskId: 't', stepId: 's', planRevision: 1, revision: 1 } } }
-    await expect(executeRegisteredTool(replyTool, { text: 'send', filePath: fileName }, {
+    await expect(runRegisteredToolTest(replyTool, { text: 'send', filePath: fileName }, {
       requestId: `no-receipt-${extension}`, toolUseId: `no-receipt-call-${extension}`, signal: new AbortController().signal,
       executionContext: runtime as never
     }, { confirm: async () => true })).rejects.toThrow('WECHAT_ATTACHMENT_HUMAN_APPROVAL_BINDING_REQUIRED')
@@ -708,7 +708,7 @@ describe('executeWeChatSend', () => {
     const runtime = { workDir, sessionId: 'session-current', remoteContext: { source: 'wechat' as const, messageId: 'm',
       userId: 'wx-owner', authOwner: 'wx-owner', originSessionId: 'session-current', currentUserMessageId: 'u',
       taskBinding: { workflowId: 'w', taskId: 't', stepId: 's', planRevision: 1, revision: 1 } } }
-    await expect(executeRegisteredTool(replyTool, { text: 'send', filePath: fileName }, {
+    await expect(runRegisteredToolTest(replyTool, { text: 'send', filePath: fileName }, {
       requestId: 'agent-does-not-approve-binary', toolUseId: 'agent-does-not-approve-binary-call', signal: new AbortController().signal,
       userConfirmationReceipt: 'agent:approved', userConfirmationAnswerer: 'agent', executionContext: runtime as never
     } as never, { confirm: async () => true })).rejects.toThrow('WECHAT_ATTACHMENT_HUMAN_APPROVAL_BINDING_REQUIRED')
@@ -737,7 +737,7 @@ describe('executeWeChatSend', () => {
         sessionQueries: { readSession: vi.fn() } as never, sessionId: context.sessionId,
         expectedMessageId: context.remoteContext?.messageId, outboundDeliveryFacts: context.outboundDeliveryFacts }) } } as never)
       .find(({ name }) => name === 'wechat_reply')!
-    const result = await executeRegisteredTool(replyTool, { text: 'Here is the approved file.', filePath: fileName }, {
+    const result = await runRegisteredToolTest(replyTool, { text: 'Here is the approved file.', filePath: fileName }, {
       requestId: 'deferred-pdf-approved', toolUseId: 'deferred-pdf-approved-call', signal: new AbortController().signal,
       userConfirmationReceipt: 'deferred:approved', userConfirmationAnswerer: 'user', executionContext: runtime as never
     } as never, { confirm: async () => true })
@@ -764,7 +764,7 @@ describe('executeWeChatSend', () => {
       messageId: 'inbound-task-message', userId: 'wx-owner', authOwner: 'wx-owner', originSessionId: 'session-current',
       currentUserMessageId: 'current-user-message', taskBinding: { workflowId: 'w', taskId: 't', stepId: 's', planRevision: 1, revision: 1 },
       deferredAttachmentApproval: { path: await fs.realpath(otherFilePath), sha256: sameHash } } }
-    await expect(executeRegisteredTool(replyTool, { text: 'send', filePath: fileName }, {
+    await expect(runRegisteredToolTest(replyTool, { text: 'send', filePath: fileName }, {
       requestId: 'deferred-attachment-changed', toolUseId: 'deferred-attachment-changed-call', signal: new AbortController().signal,
       executionContext: runtime as never
     }, { confirm: async () => true })).rejects.toThrow('WECHAT_DEFERRED_ATTACHMENT_APPROVAL_MISMATCH')
@@ -801,7 +801,7 @@ describe('executeWeChatSend', () => {
         taskBinding: { workflowId: 'task-workflow', taskId: 'current-task', stepId: 'deliver-report', planRevision: 1, revision: 1 } }
     }
 
-    await expect(executeRegisteredTool(replyTool, { text: 'Here is the requested report.', filePath: fileName }, {
+    await expect(runRegisteredToolTest(replyTool, { text: 'Here is the requested report.', filePath: fileName }, {
       requestId: 'task-attachment-drift-request', toolUseId: 'task-attachment-drift-call', signal: new AbortController().signal,
       executionContext: runtime as never
     }, { confirm: async () => {

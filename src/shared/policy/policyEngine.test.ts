@@ -343,81 +343,6 @@ describe('decide：脚本规则族（规范条目顺序）', () => {
     expect(decide(facts, mkContext('automation'), DEFAULT_POLICY_RULES, deps({ cache: allowCacheForRequestedKey('automation') })))
       .toMatchObject({ type: 'deny', ruleId: 'automation-mcp-permission-missing-deny' })
   })
-  it('unmodeled-call 只有来源已解析的窄 uncertainty 可提供同会话记忆；来源不明逐次确认', () => {
-    const digest = 'a'.repeat(64)
-    const unknownScript = mkFacts('run_script', 'execute', [
-      { kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0,
-        uncertainties: [{ kind: 'path-analysis-unmodeled-call', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, sourceStatus: 'resolved', dynamicAccess: false }] },
-      { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: false, unknownReason: 'unmodeled-call', contentDigest: digest, workdirDigest: 'd'.repeat(64) }
-    ], 'high')
-    unknownScript.extractorVersion = '{"invocation-facts":"v1"}'
-    const decision = decide(unknownScript, mkContext('desktop'), DEFAULT_POLICY_RULES, deps())
-    expect(decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unmodeled-path-ask', answerer: 'user' })
-    expect(decision.type === 'require-confirm' && decision.memoryTiers).toEqual([
-      expect.objectContaining({ key: { kind: 'script-content', extractorVersion: '{"invocation-facts":"v1"}', digest, workdirDigest: 'd'.repeat(64), sessionId: 's1' } })
-    ])
-
-    const dynamicScript = mkFacts('run_script', 'execute', [
-      { kind: 'script-analysis', findings: [], coverage: 'partial', totalCount: 0,
-        uncertainties: [{ kind: 'call-target-unresolved', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, sourceStatus: 'unresolved', dynamicAccess: true }] },
-      { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution', contentDigest: digest, workdirDigest: 'd'.repeat(64) }
-    ], 'high')
-    const dynamic = decide(dynamicScript, mkContext('desktop'), DEFAULT_POLICY_RULES, deps())
-    expect(dynamic).toMatchObject({ type: 'require-confirm', ruleId: 'script-analysis-uncertainty-confirm', answerer: 'user', memoryTiers: [] })
-  })
-
-  it('脚本内容记忆只在当前会话按完全相同的 SHA-256 键查找', () => {
-    const digest = 'b'.repeat(64)
-    const facts = { ...mkFacts('run_script', 'execute', [
-      { kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 },
-      { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: false, unknownReason: 'unmodeled-call', contentDigest: digest, workdirDigest: 'e'.repeat(64) }
-    ], 'high'), extractorVersion: '{"invocation-facts":"v1"}' }
-    const lookups: Array<{ kind: string; digest?: string; sessionId?: string }> = []
-    const cache: DecisionCacheView = {
-      lookup: (key) => {
-        lookups.push(key as typeof lookups[number])
-        return key.kind === 'script-content' && key.extractorVersion === facts.extractorVersion && key.digest === digest && key.workdirDigest === 'e'.repeat(64) && key.sessionId === 's1'
-          ? { id: 'script-memory', key, decision: 'allow', lane: 'desktop', scope: 'session', createdAt: 1, lastHitAt: 1, hitCount: 1, source: 'user-confirm' }
-          : null
-      }
-    }
-    expect(decide(facts, mkContext('desktop'), DEFAULT_POLICY_RULES, deps({ cache }))).toMatchObject({ type: 'auto-allow', ruleId: 'cache-hit' })
-    expect(lookups).toContainEqual(expect.objectContaining({ kind: 'script-content', extractorVersion: facts.extractorVersion, digest, workdirDigest: 'e'.repeat(64), sessionId: 's1' }))
-    lookups.length = 0
-    expect(decide(facts, { ...mkContext('desktop'), sessionId: 's2' }, DEFAULT_POLICY_RULES, deps({ cache }))).toMatchObject({ type: 'require-confirm' })
-    expect(lookups).toContainEqual(expect.objectContaining({ kind: 'script-content', extractorVersion: facts.extractorVersion, digest, workdirDigest: 'e'.repeat(64), sessionId: 's2' }))
-  })
-
-  it('可疑脚本、动态执行和缺少分类/摘要时都不提供记忆且不消费缓存', () => {
-    const digest = 'c'.repeat(64)
-    const cases: ContentFacts[] = [
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-analysis', findings: [{ pattern: 'A6', class: 'network-api', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, snippet: 'network', evidence: { kind: 'network', module: 'requests', attr: 'get' } }], coverage: 'complete', totalCount: 1 },
-        { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: false, unknownReason: 'unmodeled-call', contentDigest: digest, workdirDigest: 'd'.repeat(64) }
-      ], 'high'),
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 },
-        { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution', contentDigest: digest }
-      ], 'high'),
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 },
-        { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: false }
-      ], 'high'),
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: false, unknownReason: 'unmodeled-call', contentDigest: digest }
-      ], 'high'),
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 },
-        { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: false, unknownReason: 'unmodeled-call', contentDigest: 'not-a-sha256' }
-      ], 'high')
-    ]
-    for (const facts of cases) {
-      const lookup = vi.fn(() => ({ id: 'should-not-hit', key: { kind: 'script-content', digest, sessionId: 's1' }, decision: 'allow', lane: 'desktop', scope: 'session', createdAt: 1, lastHitAt: 1, hitCount: 1, source: 'user-confirm' } as never))
-      const decision = decide(facts, mkContext('desktop'), DEFAULT_POLICY_RULES, deps({ cache: { lookup } }))
-      expect(decision).toMatchObject({ type: 'require-confirm', memoryTiers: [] })
-      expect(lookup).not.toHaveBeenCalled()
-    }
-  })
   it('敏感读取必须真人确认，且不受缓存影响', () => {
     const d = decide(mkFacts('read_file', 'read', [{ kind: 'path-target', path: '/x/.env', zone: 'sensitive-file' }]), mkContext('desktop'), DEFAULT_POLICY_RULES, deps({ cache: cacheWith('allow') }))
     expect(d).toMatchObject({ type: 'require-confirm', ruleId: 'path-sensitive-read-confirm', answerer: 'user' })
@@ -431,101 +356,6 @@ describe('decide：脚本规则族（规范条目顺序）', () => {
   it('工作目录外的普通读取自动放行', () => {
     const d = decide(mkFacts('read_file', 'read', [{ kind: 'path-target', path: '/tmp/a', zone: 'outside-workdir' }]), mkContext('desktop'), DEFAULT_POLICY_RULES, deps())
     expect(d).toMatchObject({ type: 'auto-allow', ruleId: 'path-outside-readonly-allow' })
-  })
-
-  it('桌面 run_script clean 免确认（script-clean-allow-desktop）', () => {
-    const d = decide(
-      mkFacts('run_script', 'execute', [{ kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 }], 'high'),
-      mkContext('desktop'),
-      DEFAULT_POLICY_RULES,
-      deps()
-    )
-    expect(d.type).toBe('auto-allow')
-  })
-
-  it('桌面 clean+script-network 走确认（不被 clean 放行抢先命中）', () => {
-    const d = decide(
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 },
-        { kind: 'script-analysis', findings: [{ pattern: 'A6', class: 'network-api', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, snippet: 'socket', evidence: { kind: 'network', module: 'socket', attr: 'socket' } }], coverage: 'complete', totalCount: 1 }
-      ], 'high'),
-      mkContext('desktop'),
-      DEFAULT_POLICY_RULES,
-      deps()
-    )
-    expect(d.type).toBe('require-confirm')
-    expect(d.type === 'require-confirm' && d.ruleId).toBe('script-network-ask-desktop')
-  })
-
-  it('远程 clean+script-network 直接拒绝（不升级为问）', () => {
-    const d = decide(
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 },
-        { kind: 'script-analysis', findings: [{ pattern: 'A6', class: 'network-api', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, snippet: 'socket', evidence: { kind: 'network', module: 'socket', attr: 'socket' } }], coverage: 'complete', totalCount: 1 }
-      ], 'high'),
-      mkContext('wechat'),
-      DEFAULT_POLICY_RULES,
-      deps()
-    )
-    expect(d.type).toBe('deny')
-    expect(d.type === 'deny' && d.ruleId).toBe('script-network-deny-remote')
-  })
-
-  it('远程脚本分析不确定性必确认', () => {
-    const facts = mkFacts('run_script', 'execute', [
-      { kind: 'script-analysis', findings: [], coverage: 'partial', totalCount: 0,
-          uncertainties: [{ kind: 'unmodeled-statement', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 12 } }] },
-        { kind: 'invocation-facts-completeness', completeness: 'partial' },
-        { kind: 'path-target', path: 'script.py', zone: 'workdir-normal' }
-      ], 'high')
-    const d = decide(facts, mkContext('wechat'), DEFAULT_POLICY_RULES, deps())
-    expect([...signalTokenSet(facts)]).toEqual(expect.arrayContaining(['script-analysis:partial', 'script-analysis:uncertainty', 'invocation-facts-completeness:partial']))
-    const rule = DEFAULT_POLICY_RULES.find((item) => item.id === 'script-uncertified-ask-remote')!
-    expect(ruleMatchesInvocation(rule, facts, mkContext('wechat'), deps())).toBe(true)
-    expect(d.type).toBe('require-confirm')
-    expect(d.type === 'require-confirm' && d.ruleId).toBe('script-uncertified-ask-remote')
-  })
-
-  it.each(['desktop', 'wechat', 'feishu'] as const)('%s 的 uncertainty facts 在没有认证标签时仍逐次真人确认', (lane) => {
-    const facts = mkFacts('run_script', 'execute', [
-      { kind: 'script-analysis', findings: [], coverage: 'partial', totalCount: 0,
-        uncertainties: [{ kind: 'unclassified-dangerous-call', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 12 }, sourceStatus: 'resolved', dynamicAccess: false }] },
-      { kind: 'invocation-facts-completeness', completeness: 'partial' }
-    ], 'high')
-    const decision = decide(facts, mkContext(lane), DEFAULT_POLICY_RULES, deps({ config: { remoteScriptRequiresConfirm: false }, migrationComplete: true }))
-    expect(decision).toMatchObject({ type: 'require-confirm', answerer: 'user', memoryTiers: [] })
-  })
-
-  it('automation uncertainty facts deny without the legacy certification signal', () => {
-    const facts = mkFacts('run_script', 'execute', [
-      { kind: 'script-analysis', findings: [], coverage: 'partial', totalCount: 0,
-        uncertainties: [{ kind: 'unclassified-dangerous-call', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 12 }, sourceStatus: 'resolved', dynamicAccess: false }] },
-      { kind: 'invocation-facts-completeness', completeness: 'partial' }
-    ], 'high')
-    expect(decide(facts, mkContext('automation'), DEFAULT_POLICY_RULES, deps())).toMatchObject({
-      type: 'deny', ruleId: 'script-analysis-incomplete-automation-deny'
-    })
-  })
-
-  it('远程 clean 已认证 + remoteScriptRequiresConfirm=false + 迁移完成 → 免确认', () => {
-    const d = decide(
-      mkFacts('run_script', 'execute', [{ kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 }], 'high'),
-      mkContext('wechat'),
-      DEFAULT_POLICY_RULES,
-      deps({ config: { remoteScriptRequiresConfirm: false }, migrationComplete: true })
-    )
-    expect(d.type).toBe('auto-allow')
-    expect(d.type === 'auto-allow' && d.ruleId).toBe('script-clean-certified-remote')
-  })
-
-  it('远程 clean 已认证 + remoteScriptRequiresConfirm=true（默认）→ 确认', () => {
-    const d = decide(
-      mkFacts('run_script', 'execute', [{ kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 }], 'high'),
-      mkContext('feishu'),
-      DEFAULT_POLICY_RULES,
-      deps({ config: {}, migrationComplete: true })
-    )
-    expect(d.type).toBe('require-confirm')
   })
 })
 
@@ -1000,20 +830,6 @@ describe('decide：desktop「自动」路径（P1：standard 变换 + 快通道 
     expect(d.type === 'auto-allow' && d.ruleId).toBe('default-read-outbound-allow')
   })
 
-  it('桌面 clean 脚本仍免确认（评估器不拦截 run_script）', () => {
-    const d = decide(
-      mkFacts('run_script', 'execute', [{ kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 }], 'high'),
-      mkContext('desktop'),
-      desktopStandard(),
-      deps({
-        transform: standardTransform,
-        autoEvaluator: () => ({ approve: true, reason: '不该被调用' })
-      })
-    )
-    expect(d.type).toBe('auto-allow')
-    expect(d.type === 'auto-allow' && d.ruleId).toBe('script-clean-allow-desktop')
-  })
-
   it('首条 auto 条目未裁决时继续评估后续条目（M3 级联），批准落在后续条目', () => {
     const rules = [
       {
@@ -1142,33 +958,10 @@ describe('decide：远程写会话信任（decision_cache remote-write）', () =
 })
 
 describe('decide：安全不变量（硬约束先于缓存）+ 默认兜底', () => {
-  it('危险脚本信号由显式规则在缓存查询前拒绝', () => {
-    const d = decide(
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-analysis', findings: [{ pattern: 'A5', class: 'native-code-load', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, snippet: 'native', evidence: { kind: 'native-code', module: 'ctypes' } }], coverage: 'complete', totalCount: 1 }
-      ], 'high'),
-      mkContext('desktop'),
-      DEFAULT_POLICY_RULES,
-      deps({ cache: cacheWith('allow') })
-    )
-    expect(d).toMatchObject({ type: 'deny', ruleId: 'script-dangerous-deny' })
-  })
-
-  it('没有危险脚本规则时不保留隐藏的危险信号终局拒绝', () => {
-    const rules = DEFAULT_POLICY_RULES.filter((rule) => rule.id !== 'script-dangerous-deny')
-    const d = decide(
-      mkFacts('run_script', 'execute', [
-        { kind: 'script-analysis', findings: [{ pattern: 'A5', class: 'native-code-load', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, snippet: 'native', evidence: { kind: 'native-code', module: 'ctypes' } }], coverage: 'complete', totalCount: 1 }
-      ], 'high'),
-      mkContext('desktop'), rules, deps({ cache: cacheWith('allow') })
-    )
-    expect(d).toMatchObject({ type: 'require-confirm', ruleId: 'script-finding-review' })
-  })
-
   it('未受信来源的 declared capability 不绕过正常策略规则', () => {
     const context = { ...mkContext('desktop'), declaredCapabilities: [{ actionClass: 'execute', scope: '*' }] } as ExecutionContext
     const d = decide(mkFacts('run_script', 'execute', [], 'medium'), context, DEFAULT_POLICY_RULES, deps())
-    expect(d).toMatchObject({ type: 'require-confirm', ruleId: 'default-write-execute-ask' })
+    expect(d).toMatchObject({ type: 'require-confirm', ruleId: 'script-review' })
   })
 
   it('deniedTools 配置命中的工具被硬拒绝（第 1 步）', () => {
@@ -1191,57 +984,6 @@ describe('decide：extraction-failed 一律问用户', () => {
       deps()
     )
     expect(d.type).toBe('require-confirm')
-  })
-})
-
-describe('脚本分析位置/扫描失败的锁定裁决', () => {
-  const incomplete = mkFacts('run_script', 'execute', [
-    { kind: 'script-analysis', findings: [], coverage: 'failed', totalCount: 0 },
-    { kind: 'invocation-facts-completeness', completeness: 'partial' },
-    { kind: 'extraction-failed', reason: 'script-analysis-location-unavailable' }
-  ], 'high')
-
-  it('桌面落真人确认并先于自动评估与旧 allow 缓存', () => {
-    const networkAsk = DEFAULT_POLICY_RULES.find((rule) => rule.id === 'script-network-ask-desktop')!
-    const rules = [
-      ...DEFAULT_POLICY_RULES.map((rule) => rule === networkAsk ? { ...rule, action: 'auto-evaluator' as const } : rule),
-      { id: 'user-override-analysis-failure-allow', when: 'invocation' as const,
-        match: { toolName: 'run_script', signals: ['extraction-failed'] }, action: 'allow' as const,
-        userOverride: true as const, reason: 'test user override' }
-    ]
-    const evaluator = vi.fn(() => ({ approve: true as const, reason: 'fast path' }))
-    const decision = decide(incomplete, mkContext('desktop'), rules, deps({
-      cache: allowCacheForRequestedKey('desktop'),
-      autoEvaluator: evaluator,
-      migrationComplete: true
-    }))
-    expect(decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-analysis-incomplete-confirm', answerer: 'user', memoryTiers: [] })
-    expect(evaluator).not.toHaveBeenCalled()
-  })
-
-  it('只有失败覆盖时使用锁定确认；不会从旧 verdict 合成拒绝', () => {
-    const facts = mkFacts('run_script', 'execute', [
-      ...incomplete.signals,
-      { kind: 'script-analysis', coverage: 'failed', findings: [], totalCount: 0 }
-    ] as ContentFacts['signals'], 'high')
-    expect(decide(facts, mkContext('desktop'), DEFAULT_POLICY_RULES, deps())).toMatchObject({ type: 'require-confirm', ruleId: 'script-analysis-incomplete-confirm' })
-  })
-
-  it('路径事实 unknown 时失败锁仍压过动态路径真人条目', () => {
-    const unknownPath = mkFacts('run_script', 'execute', [
-      ...incomplete.signals,
-      { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution' }
-    ] as ContentFacts['signals'], 'high')
-    expect(decide(unknownPath, mkContext('desktop'), DEFAULT_POLICY_RULES, deps())).toMatchObject({
-      type: 'require-confirm', answerer: 'user'
-    })
-  })
-
-  it('无人值守脚本分析失败明确拒绝', () => {
-    const automationFailure = mkFacts('run_script', 'execute', incomplete.signals, 'high')
-    expect(decide(automationFailure, mkContext('automation'), DEFAULT_POLICY_RULES, deps())).toMatchObject({
-      type: 'deny', ruleId: 'script-analysis-incomplete-automation-deny'
-    })
   })
 })
 
@@ -1517,150 +1259,6 @@ describe('shell signal tokens', () => {
   })
 })
 
-describe('script finding and path classification tokens', () => {
-  it('旧 Golden 结论到新 findings 的三链动作对拍保持一致', () => {
-    const legacyGoldenCases = [
-      { id: 'a01-print-literal', oldVerdict: 'allow', oldPattern: 'A0', finding: undefined,
-        expected: { desktop: 'auto-allow', wechat: 'require-confirm', feishu: 'require-confirm' } },
-      { id: 'a13-subprocess-run', oldVerdict: 'ask', oldPattern: 'A1', finding: { pattern: 'A1', class: 'process-creation' as const },
-        expected: { desktop: 'require-confirm', wechat: 'require-confirm', feishu: 'require-confirm' } },
-      { id: 'a25-ctypes-cdll', oldVerdict: 'deny', oldPattern: 'A5', finding: { pattern: 'A5', class: 'native-code-load' as const },
-        expected: { desktop: 'deny', wechat: 'deny', feishu: 'deny' } },
-      { id: 'a28-requests-get', oldVerdict: 'ask', oldPattern: 'A6', finding: { pattern: 'A6', class: 'network-api' as const },
-        expected: { desktop: 'require-confirm', wechat: 'deny', feishu: 'deny' } }
-    ] as const
-    for (const sample of legacyGoldenCases) {
-      const signals: ContentFacts['signals'] = [{
-        kind: 'script-analysis', coverage: 'complete', totalCount: sample.finding ? 1 : 0,
-        findings: sample.finding ? [{ ...sample.finding, range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, snippet: 'x',
-          evidence: sample.finding.class === 'process-creation' ? { kind: 'process-create', module: 'subprocess', attr: 'run' }
-            : sample.finding.class === 'native-code-load' ? { kind: 'native-code', module: 'ctypes' }
-              : { kind: 'network', module: 'requests', attr: 'get' } }] : []
-      }]
-      for (const lane of ['desktop', 'wechat', 'feishu'] as const) {
-        const result = decide(mkFacts('run_script', 'execute', signals, 'high'), mkContext(lane), DEFAULT_POLICY_RULES, deps())
-        expect(result.type, `${sample.id} legacy ${sample.oldVerdict}/${sample.oldPattern} on ${lane}`).toBe(sample.expected[lane])
-      }
-    }
-  })
-
-  it('12 finding 类均由策略规则消费且类别动作与路径动作分层', () => {
-    const classes = [
-      'process-creation', 'destructive-fs', 'dynamic-execution', 'dynamic-import', 'native-code-load', 'network-api',
-      'file-write', 'cwd-change', 'reflection', 'alias-resolution', 'decode-then-exec', 'dynamic-dispatch'
-    ] as const
-    for (const findingClass of classes) {
-      const facts = mkFacts('run_script', 'execute', [{
-        kind: 'script-analysis', coverage: 'complete', totalCount: 1,
-        findings: [{ pattern: 'golden', class: findingClass, range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 },
-          snippet: 'x', evidence: { kind: 'dynamic-dispatch', unresolvableReason: 'test' } }]
-      }])
-      const decision = decide(facts, mkContext('desktop'), DEFAULT_POLICY_RULES, deps())
-      if (findingClass === 'native-code-load') expect(decision).toMatchObject({ type: 'deny', ruleId: 'script-dangerous-deny' })
-      else if (findingClass === 'cwd-change') expect(decision).toMatchObject({ type: 'auto-allow', ruleId: 'script-clean-allow-desktop' })
-      else if (findingClass === 'network-api') expect(decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-network-ask-desktop' })
-      else expect(decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-finding-review' })
-    }
-  })
-
-  it('derives class/path tokens and non-allow aggregate from the strategy disposition table', () => {
-    const tokens = signalTokenSet(mkFacts('run_script', 'execute', [{
-      kind: 'script-analysis', coverage: 'complete', totalCount: 2,
-      findings: [
-        { pattern: 'A5', class: 'native-code-load', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 2 }, snippet: 'x', evidence: { kind: 'native-code', module: 'ctypes' } },
-        { pattern: 'A7', class: 'file-write', range: { startLine: 2, startCol: 1, endLine: 2, endCol: 2 }, snippet: 'x', evidence: { kind: 'write-path', call: 'open', mode: 'w', rawPath: '../x', pathClass: 'dotdot' } }
-      ]
-    }]))
-    expect(tokens).toContain('script-finding:native-code-load')
-    expect(tokens).toContain('script-finding:file-write')
-    expect(tokens).toContain('script-finding:file-write:dotdot')
-    expect(tokens).toContain('script-finding:non-allow')
-  })
-
-  it('derives one token per dynamic kind and write-target-only only for pure unresolved writes', () => {
-    const writeOnly = signalTokenSet(mkFacts('run_script', 'execute', [{ kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, dynamicKinds: ['unresolved-write-target'] }]))
-    expect(writeOnly).toContain('script-path-extraction:unresolved-write-target')
-    expect(writeOnly).not.toContain('script-path-extraction:dynamic-execution')
-    expect(writeOnly).toContain('script-path-extraction:write-target-only')
-    const mixed = signalTokenSet(mkFacts('run_script', 'execute', [{ kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, dynamicKinds: ['unresolved-write-target', 'unresolved-read-target'] }]))
-    expect(mixed).not.toContain('script-path-extraction:write-target-only')
-    expect(mixed).toContain('script-path-extraction:unresolved-read-target')
-  })
-
-  it('conservatively classifies old shapes and unknown runtime categories as unavailable', () => {
-    const old = signalTokenSet(mkFacts('run_script', 'execute', [{ kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true }]))
-    expect(old).toContain('script-path-extraction:path-analysis-unavailable')
-    expect(old).not.toContain('script-path-extraction:write-target-only')
-    const future = signalTokenSet(mkFacts('run_script', 'execute', [{ kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, dynamicKinds: ['future-kind' as never] }]))
-    expect(future).toContain('script-path-extraction:path-analysis-unavailable')
-    expect(future).not.toContain('script-path-extraction:write-target-only')
-  })
-})
-
-describe('D-5 unresolved write review policy', () => {
-  const unresolvedWriteFacts = () => mkFacts('run_script', 'execute', [
-    { kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution', dynamicKinds: ['unresolved-write-target'] }
-  ], 'high')
-
-  it('desktop standard routes pure unresolved write to auto-evaluator', () => {
-    const evaluator = vi.fn(() => ({ approve: false as const, reason: 'uncertain' }))
-    const decision = decide(unresolvedWriteFacts(), { ...mkContext('desktop'), policyTier: 'standard' }, DEFAULT_POLICY_RULES,
-      deps({ transform: (rule) => effectiveActionFor('desktop', 'standard', rule), autoEvaluator: evaluator }))
-    expect(decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unresolved-write-review', answerer: 'agent', disposition: 'auto-eligible', reason: '脚本写入目标无法静态确定，需要审查代码意图' })
-    expect(evaluator).toHaveBeenCalledOnce()
-  })
-
-  it.each(['strict', 'custom'] as const)('desktop %s keeps the review with a human', (tier) => {
-    const decision = decide(unresolvedWriteFacts(), { ...mkContext('desktop'), policyTier: tier }, DEFAULT_POLICY_RULES,
-      deps({ transform: (rule) => effectiveActionFor('desktop', tier, rule) }))
-    expect(decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unresolved-write-review', answerer: 'user' })
-  })
-
-  it.each(['wechat', 'feishu'] as const)('%s keeps the review with a human', (lane) => {
-    const decision = decide(unresolvedWriteFacts(), { ...mkContext(lane), policyTier: 'standard' }, DEFAULT_POLICY_RULES,
-      deps({ transform: (rule) => effectiveActionFor(lane, 'standard', rule) }))
-    expect(decision).toMatchObject({ type: 'require-confirm', ruleId: 'script-unresolved-write-review', answerer: 'user' })
-  })
-
-  it('automation denies pure unresolved write', () => {
-    expect(decide(unresolvedWriteFacts(), mkContext('automation'), DEFAULT_POLICY_RULES, deps()))
-      .toMatchObject({ type: 'deny', ruleId: 'automation-script-path-unknown-deny' })
-  })
-
-  it.each([
-    ['unresolved-read-target'], ['unresolved-destructive-target'], ['unresolved-transfer-target'],
-    ['binding-chain-broken'], ['path-analysis-unavailable'], ['dynamic-code-execution']
-  ] as const)('non-write category %s retains locked human confirmation', (kind) => {
-    const facts = mkFacts('run_script', 'execute', [{
-      kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution', dynamicKinds: [kind]
-    }], 'high')
-    expect(decide(facts, { ...mkContext('desktop'), policyTier: 'standard' }, DEFAULT_POLICY_RULES,
-      deps({ transform: (rule) => effectiveActionFor('desktop', 'standard', rule) })))
-      .toMatchObject({ type: 'require-confirm', answerer: 'user' })
-  })
-
-  it('does not classify unresolved paths as dynamic code execution', () => {
-    const facts = mkFacts('run_script', 'execute', [{
-      kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true,
-      unknownReason: 'dynamic-execution', dynamicKinds: ['unresolved-read-target']
-    }], 'high')
-    expect(signalTokenSet(facts)).not.toContain('script-path-extraction:dynamic-execution')
-    expect(signalTokenSet(facts)).toContain('script-path-extraction:locked-path-review')
-    expect(decide(facts, { ...mkContext('desktop'), policyTier: 'standard' }, DEFAULT_POLICY_RULES,
-      deps({ transform: (rule) => effectiveActionFor('desktop', 'standard', rule) })))
-      .toMatchObject({ type: 'require-confirm', ruleId: 'script-non-write-path-confirm', answerer: 'user' })
-  })
-
-  it('mixed write and execution does not enter the write-only review domain', () => {
-    const facts = mkFacts('run_script', 'execute', [{
-      kind: 'script-path-extraction', completeness: 'unknown', dynamicAccess: true, unknownReason: 'dynamic-execution', dynamicKinds: ['unresolved-write-target', 'dynamic-code-execution']
-    }], 'high')
-    expect(decide(facts, { ...mkContext('desktop'), policyTier: 'standard' }, DEFAULT_POLICY_RULES,
-      deps({ transform: (rule) => effectiveActionFor('desktop', 'standard', rule) })))
-      .toMatchObject({ type: 'require-confirm', ruleId: 'script-dynamic-execution-confirm', answerer: 'user' })
-  })
-})
-
 describe('decide：回答者派生（P0 §2.2，动作决定回答者）', () => {
   it('desktop 第 5 步 ask → answerer=user（mcp-tool 默认确认）', () => {
     const d = decide(
@@ -1796,5 +1394,39 @@ describe('desktop loose 语义锚定（评审低项明示）', () => {
     // 预检未过 → 交审批 Agent（决策 1：loose 由用户显式选择，回答者口径随之）
     expect(d.type).toBe('require-confirm')
     if (d.type === 'require-confirm') expect(d.answerer).toBe('agent')
+  })
+})
+
+describe('S1-02 run_script 去静态代偿策略收敛（D-1=甲）', () => {
+  it('无沙箱桌面标准档执行常规脚本交审批 Agent，不再走 script-clean-allow-desktop', () => {
+    const facts = mkFacts('run_script', 'execute', [
+      { kind: 'script-source', language: 'python', code: 'print(1)', byteLength: 8 } as never
+    ], 'high')
+    const d = decide(facts, mkContext('desktop'), DEFAULT_POLICY_RULES, deps({ transform: (rule) => effectiveActionFor('desktop', 'standard', rule) }))
+    expect(d).toMatchObject({ type: 'require-confirm', ruleId: 'script-review', answerer: 'agent' })
+  })
+
+  it('无沙箱 IM 标准档 v2 执行常规脚本交审批 Agent，严格档一律人工确认', () => {
+    const facts = mkFacts('run_script', 'execute', [
+      { kind: 'script-source', language: 'python', code: 'print(1)', byteLength: 8 } as never
+    ], 'high')
+    const imStandardRules = resolveImPolicyRulesForVersion({ policyBehaviorVersion: 'im-standard-v2', pkg: 'standard', rules: DEFAULT_POLICY_RULES })
+    expect(decide(facts, mkContext('wechat'), imStandardRules, deps()))
+      .toMatchObject({ type: 'require-confirm', ruleId: 'script-review', answerer: 'agent' })
+
+    const desktopStrictRules = resolvePolicyRules({ lane: 'desktop', packages: { desktop: 'strict' }, rules: DEFAULT_POLICY_RULES })
+    expect(decide(facts, mkContext('desktop'), desktopStrictRules, deps()))
+      .toMatchObject({ type: 'require-confirm', ruleId: 'script-review', answerer: 'user' })
+  })
+
+  it('超 8KB 脚本命中 locked script-oversize-human-confirm，标准档也不走审批 Agent', () => {
+    const facts = mkFacts('run_script', 'execute', [
+      { kind: 'script-oversize-for-auto-review', byteLength: 8193, maxBytes: 8192 } as never
+    ], 'high')
+    expect(decide(facts, mkContext('desktop'), DEFAULT_POLICY_RULES, deps({ transform: (rule) => effectiveActionFor('desktop', 'standard', rule) })))
+      .toMatchObject({ type: 'require-confirm', ruleId: 'script-oversize-human-confirm', answerer: 'user' })
+    const imStandardRules = resolveImPolicyRulesForVersion({ policyBehaviorVersion: 'im-standard-v2', pkg: 'standard', rules: DEFAULT_POLICY_RULES })
+    expect(decide(facts, mkContext('feishu'), imStandardRules, deps()))
+      .toMatchObject({ type: 'require-confirm', ruleId: 'script-oversize-human-confirm', answerer: 'user' })
   })
 })

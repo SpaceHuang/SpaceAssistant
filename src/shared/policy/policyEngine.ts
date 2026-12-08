@@ -12,7 +12,6 @@ import type {
 } from '../confirmation/types'
 import { memoryTierLabel } from '../confirmation/labels'
 import { deriveMemoryEligibility } from './memoryEligibility'
-import { getScriptClassDisposition } from './scriptClassDisposition'
 
 export interface InvocationPolicyConstraints {
   readonly mandatoryConfirmationRuleId?: string
@@ -33,20 +32,11 @@ export function signalTokenSet(facts: ContentFacts): Set<string> {
       case 'invocation-facts-completeness':
         tokens.add(`invocation-facts-completeness:${signal.completeness}`)
         break
-      case 'script-analysis':
-        tokens.add(`script-analysis:${signal.coverage}`)
-        for (const uncertainty of signal.uncertainties ?? []) {
-          tokens.add('script-analysis:uncertainty')
-          tokens.add(`script-analysis:uncertainty:${uncertainty.kind}`)
-        }
-        for (const finding of signal.findings ?? []) {
-          tokens.add(`script-finding:${finding.class}`)
-          const pathClass = 'pathClass' in finding.evidence ? finding.evidence.pathClass : undefined
-          if (pathClass) tokens.add(`script-finding:${finding.class}:${pathClass}`)
-          const action = getScriptClassDisposition(finding.class, pathClass).action
-          if (action !== 'allow') tokens.add('script-finding:non-allow')
-          if (action === 'deny') tokens.add('script-finding:deny')
-        }
+      case 'script-source':
+        tokens.add('script-source')
+        break
+      case 'script-oversize-for-auto-review':
+        tokens.add('script-oversize-for-auto-review')
         break
       case 'path-target':
         tokens.add(signal.kind)
@@ -93,6 +83,11 @@ export function signalTokenSet(facts: ContentFacts): Set<string> {
         break
       case 'policy-tier':
         tokens.add(`policy-tier:${signal.tier}`)
+        break
+      case 'execution-isolation':
+        tokens.add(signal.kind)
+        tokens.add(`execution-isolation:${signal.mode}`)
+        tokens.add(`execution-isolation-network:${signal.network}`)
         break
       case 'outbound-content':
         tokens.add(`outbound-inspection:${signal.inspectionCoverage}`)
@@ -603,13 +598,13 @@ export function decide(
   const matchedActions = invocationRules
     .filter((rule) => {
       if (!matchedRule(rule)) return false
-      if (rule.userOverride || !rule.defaultActionExcludeSignals?.some((signal) => signalTokenSet(policyFacts).has(signal))) return true
+      if (rule.locked || rule.userOverride || !rule.defaultActionExcludeSignals?.some((signal) => signalTokenSet(policyFacts).has(signal))) return true
       const effectiveAction = deps.transform ? deps.transform(rule) : rule.action
       return effectiveAction !== 'ask' && effectiveAction !== 'auto-evaluator'
     })
     .map((rule) => {
-      const transformedAction = rule.userOverride ? rule.action : deps.transform ? deps.transform(rule) : rule.action
-      return { rule, action: transformedAction, transformed: !rule.userOverride && transformedAction !== rule.action }
+      const transformedAction = rule.locked || rule.userOverride ? rule.action : deps.transform ? deps.transform(rule) : rule.action
+      return { rule, action: transformedAction, transformed: !rule.locked && !rule.userOverride && transformedAction !== rule.action }
     })
   const byAction = (entries: typeof matchedActions, action: PolicyRule['action']) => entries
     .filter((entry) => entry.action === action || action === 'ask' && entry.action === 'confirm-every-time')
@@ -679,7 +674,7 @@ export function decide(
       : hasIncompleteOutboundFacts ? outboundModes.find((id) => id.includes('incomplete')) : outboundModes.at(-1)
     const mode = selectedOutboundRuleId ? rules.find((rule) => rule.id === selectedOutboundRuleId) : undefined
     if (mode && matchedRule(mode)) {
-      const transformed = deps.transform ? deps.transform(mode) : mode.action
+      const transformed = mode.locked || mode.userOverride ? mode.action : deps.transform ? deps.transform(mode) : mode.action
       if (transformed !== 'allow') return requireConfirm(mode, facts, context.sessionId, context.lane, constraints)
     }
   }

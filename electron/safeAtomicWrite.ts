@@ -4,7 +4,6 @@ import fsc from 'fs'
 import path from 'path'
 import type { Stats } from 'fs'
 import type { FileHandle } from 'fs/promises'
-import { cleanupDirectoryTempsBoundToIdentity, writeFileAtomicallyBoundToDirectory } from './confirmation/directoryHandleWriter'
 
 /** 应用专属临时文件前缀；初始化时只清理该前缀的遗留普通文件 */
 export const SAFE_WRITE_TEMP_PREFIX = '.sa-wtmp-'
@@ -89,11 +88,17 @@ export async function cleanupSafeWriteTemps(parentDir: string): Promise<void> {
   try {
     const parentLstat = await fs.lstat(parentDir)
     if (parentLstat.isSymbolicLink() || !parentLstat.isDirectory() || await fs.realpath(parentDir) !== parentDir) return
-    await cleanupDirectoryTempsBoundToIdentity({
-      directory: parentDir,
-      expectedDirectoryIdentity: { dev: parentLstat.dev, ino: parentLstat.ino, mode: parentLstat.mode, size: parentLstat.size, mtimeMs: parentLstat.mtimeMs },
-      tempPrefix: SAFE_WRITE_TEMP_PREFIX
-    })
+    const entries = await fs.readdir(parentDir, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.name.startsWith(SAFE_WRITE_TEMP_PREFIX)) continue
+      const candidate = path.join(parentDir, entry.name)
+      try {
+        const st = await fs.lstat(candidate)
+        if (!st.isSymbolicLink() && st.isFile()) await fs.unlink(candidate)
+      } catch {
+        // Ignore entries concurrently removed before unlink.
+      }
+    }
   } catch {
     return
   }
@@ -185,40 +190,88 @@ export async function safeAtomicWrite(opts: SafeAtomicWriteOptions): Promise<Fil
   }
 
   await verifyParentIdentity()
+  const targetParentLstat = await fs.lstat(targetParent)
   const targetParentHandle = await fs.stat(targetParent)
-  if (!targetParentHandle.isDirectory() || await fs.realpath(targetParent) !== targetParent) {
+  if (targetParentLstat.isSymbolicLink() || !targetParentHandle.isDirectory() || await fs.realpath(targetParent) !== targetParent) {
     throw new Error('写入父目录 identity 已变化，拒绝提交')
   }
-  const result = await writeFileAtomicallyBoundToDirectory({
-    directory: targetParent,
-    expectedDirectoryIdentity: { dev: targetParentHandle.dev, ino: targetParentHandle.ino, mode: targetParentHandle.mode, size: targetParentHandle.size, mtimeMs: targetParentHandle.mtimeMs },
-    targetName: path.basename(targetPath),
-    tempName: `${SAFE_WRITE_TEMP_PREFIX}${randomBytes(12).toString('hex')}`,
-    body,
-    expectedFileIdentity: expectedIdentity,
-    verifyCommittedContent: opts.verifyCommittedContent === true,
-    signal
-  })
-  if (!result.ok) {
-    if (result.caseId === 'write-directory-cancelled') throw new SafeAtomicWriteUncertainError()
-    if (result.caseId === 'write-committed-content-invalid') throw new SafeAtomicWriteUncertainError(new Error(result.caseId))
-    const message = result.caseId === 'write-target-exists'
-      ? '目标文件已存在，拒绝覆盖新建路径'
-      : result.caseId === 'write-file-identity-changed'
-        ? '文件在写入前被外部修改或替换，请重新读取后再写入'
-        : result.caseId === 'write-directory-identity-changed'
-          ? '写入父目录 identity 已变化，拒绝提交'
-          : result.caseId
-    throw new Error(message)
+
+  const tempPath = path.join(targetParent, `${SAFE_WRITE_TEMP_PREFIX}${randomBytes(12).toString('hex')}`)
+  const c = fsc.constants
+  const tempFlags = c.O_WRONLY | c.O_CREAT | c.O_EXCL | (typeof c.O_NOFOLLOW === 'number' ? c.O_NOFOLLOW : 0)
+  const expectedBuf = typeof body === 'string' ? Buffer.from(body, 'utf8') : body
+  let committed = false
+  try {
+    const fh = await fs.open(tempPath, tempFlags, 0o600)
+    try {
+      await writeAllBytes(fh, expectedBuf)
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
+    throwIfAborted(signal)
+
+    if (expectedIdentity === null) {
+      try {
+        await withTransientLockRetry(() => fs.link(tempPath, targetPath), signal)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+          throw new Error('目标文件已存在，拒绝覆盖新建路径')
+        }
+        throw err
+      }
+      await fs.unlink(tempPath).catch(() => {})
+      committed = true
+    } else {
+      const targetFh = await fs.open(targetPath, openFlagsReadNoFollow())
+      try {
+        const st = await targetFh.stat()
+        assertRegularFileSingleLink(st, '目标')
+        if (!identitiesMatch(identityFromStat(st), expectedIdentity)) {
+          throw new Error('文件在写入前被外部修改或替换，请重新读取后再写入')
+        }
+      } finally {
+        await targetFh.close()
+      }
+      await withTransientLockRetry(() => fs.rename(tempPath, targetPath), signal)
+      committed = true
+    }
+  } catch (err) {
+    if (!committed) await fs.unlink(tempPath).catch(() => {})
+    throw err
+  }
+
+  let committedIdentity: FileIdentity
+  try {
+    committedIdentity = await captureFileIdentity(targetPath)
+  } catch (error) {
+    // The write has committed. Failure to re-open the path can indicate that its parent
+    // changed after commit, so report an uncertain outcome instead of a pre-commit error.
+    throw new SafeAtomicWriteUncertainError(error)
+  }
+  if (opts.verifyCommittedContent) {
+    try {
+      const readFh = await fs.open(targetPath, openFlagsReadNoFollow())
+      try {
+        const readBack = await readFh.readFile()
+        if (!readBack.equals(expectedBuf)) {
+          throw new SafeAtomicWriteUncertainError(new Error('write-committed-content-invalid'))
+        }
+      } finally {
+        await readFh.close()
+      }
+    } catch (error) {
+      if (error instanceof SafeAtomicWriteUncertainError) throw error
+      throw new SafeAtomicWriteUncertainError(error)
+    }
   }
   try {
     await verifyParentIdentity()
   } catch (error) {
-    // The worker already committed. A later identity failure cannot truthfully
-    // be reported as a normal write rejection because the side effect happened.
+    // The commit already happened; surface as uncertain rather than a normal pre-commit failure.
     throw new SafeAtomicWriteUncertainError(error)
   }
-  return result.identity
+  return committedIdentity
 }
 
 async function assertNoSymlinkAlong(fromReal: string, toPath: string): Promise<void> {

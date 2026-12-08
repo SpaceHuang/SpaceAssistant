@@ -42,72 +42,45 @@ describe('MemoryEligibility', () => {
   })
 })
 
-describe('run_script 记忆资格按 findings 与 coverage 判定', () => {
-  const scriptFacts = (signal?: Extract<ContentFacts['signals'][number], { kind: 'script-analysis' }>): ContentFacts => ({
-    ...facts([]), toolName: 'run_script',
-    signals: signal ? [signal] : []
+describe('run_script 记忆资格按绑定完整性与超长约束判定', () => {
+  const scriptFacts = (signals: ContentFacts['signals'] = [], extractorVersion?: string): ContentFacts => ({
+    ...facts(signals),
+    toolName: 'run_script',
+    ...(extractorVersion ? { extractorVersion } : {})
   })
+  const validBinding = {
+    kind: 'script-path-extraction' as const,
+    completeness: 'complete' as const,
+    dynamicAccess: false,
+    contentDigest: 'a'.repeat(64),
+    workdirDigest: 'b'.repeat(64)
+  }
 
-  it('拒绝缺少 script-analysis 的事实', () => {
+  it('拒绝缺少 script-path-extraction 绑定或 extractorVersion 的事实', () => {
     expect(deriveMemoryEligibility(scriptFacts(), 'desktop'))
-      .toEqual({ eligibility: 'none', reasons: ['script-analysis-incomplete'] })
+      .toEqual({ eligibility: 'none', reasons: ['script-binding-incomplete'] })
+    expect(deriveMemoryEligibility(scriptFacts([validBinding]), 'desktop'))
+      .toEqual({ eligibility: 'none', reasons: ['script-binding-incomplete'] })
   })
 
-  it('只有 complete 且空 findings/totalCount=0 才能获得桌面持久记忆', () => {
-    expect(deriveMemoryEligibility({ ...scriptFacts({ kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0 }), extractorVersion: 'facts-v1' }, 'desktop'))
-      .toEqual({ eligibility: 'persistent', reasons: [] })
+  it('超长脚本永不授予记忆资格', () => {
+    expect(deriveMemoryEligibility(scriptFacts([
+      validBinding,
+      { kind: 'script-oversize-for-auto-review', charCount: 20000, limit: 12000 }
+    ], 'facts-v1'), 'desktop'))
+      .toEqual({ eligibility: 'none', reasons: ['script-oversize-never-remembered'] })
   })
 
-  it('unknown-source uncertainty 不得得到任何记忆资格', () => {
-    const result = deriveMemoryEligibility({ ...scriptFacts({ kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0,
-      uncertainties: [{ kind: 'call-target-unresolved', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 8 }, sourceStatus: 'unknown', dynamicAccess: false }] }), extractorVersion: 'facts-v1' }, 'desktop')
-    expect(result.eligibility).toBe('none')
+  it('完整绑定的脚本仅获得会话级记忆（不授予持久记忆）', () => {
+    expect(deriveMemoryEligibility(scriptFacts([validBinding], 'facts-v1'), 'desktop'))
+      .toEqual({ eligibility: 'session', reasons: ['script-content-session-only'] })
   })
 
-  it('旧认证器会拒绝的危险调用 now 由独立 uncertainty 封住记忆资格', () => {
-    const uncertainty = { kind: 'unclassified-dangerous-call', range: { startLine: 2, startCol: 1, endLine: 2, endCol: 15 }, sourceStatus: 'resolved' as const, dynamicAccess: false }
-    const result = deriveMemoryEligibility(scriptFacts({ kind: 'script-analysis', findings: [], coverage: 'partial', totalCount: 0, uncertainties: [uncertainty] }), 'desktop')
-    expect(result.eligibility).toBe('none')
-  })
-
-  it('已解析的路径分析缺口只允许 session 记忆', () => {
-    const result = deriveMemoryEligibility({ ...scriptFacts({ kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0,
-      uncertainties: [{ kind: 'path-analysis-unmodeled-call', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 8 }, sourceStatus: 'resolved', dynamicAccess: false }] }),
-      extractorVersion: 'facts-v1', signals: [
-        { kind: 'script-analysis', findings: [], coverage: 'complete', totalCount: 0,
-          uncertainties: [{ kind: 'path-analysis-unmodeled-call', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 8 }, sourceStatus: 'resolved', dynamicAccess: false }] },
-        { kind: 'script-path-extraction', completeness: 'unknown', unknownReason: 'unmodeled-call', dynamicAccess: false,
-          contentDigest: 'a'.repeat(64), workdirDigest: 'b'.repeat(64) }
-      ]
-    }, 'desktop')
-    expect(result.eligibility).toBe('session')
-  })
-
-  it('12 类任一发现均禁止脚本记忆', () => {
-    const classes = [
-      'process-creation', 'destructive-fs', 'dynamic-execution', 'dynamic-import', 'native-code-load', 'network-api',
-      'file-write', 'cwd-change', 'reflection', 'alias-resolution', 'decode-then-exec', 'dynamic-dispatch'
-    ] as const
-    for (const findingClass of classes) {
-      const finding = {
-        pattern: 'A1', class: findingClass,
-        range: { startLine: 1, startCol: 1, endLine: 1, endCol: 4 }, snippet: 'x',
-        evidence: { kind: 'process-create' as const, module: 'os', attr: 'system' }
-      }
-      expect(deriveMemoryEligibility(scriptFacts({ kind: 'script-analysis', findings: [finding], coverage: 'complete', totalCount: 1 }), 'desktop'))
-        .toEqual({ eligibility: 'none', reasons: [findingClass === 'network-api' ? 'script-network-finding' : 'script-not-clean'] })
-    }
-  })
-
-  it.each([
-    ['findings present', { findings: [{ pattern: 'A1', class: 'process-creation', range: { startLine: 1, startCol: 1, endLine: 1, endCol: 4 }, snippet: 'x', evidence: { kind: 'process-create', module: 'os', attr: 'system' } }], coverage: 'complete', totalCount: 1 }, 'script-not-clean'],
-    ['partial coverage', { findings: [], coverage: 'partial', totalCount: 0 }, 'script-analysis-incomplete'],
-    ['failed coverage', { findings: [], coverage: 'failed', totalCount: 0 }, 'script-analysis-incomplete'],
-    ['total mismatch', { findings: [], coverage: 'complete', totalCount: 1 }, 'script-analysis-incomplete']
-  ] as const)('%s cannot gain reusable memory', (_name, payload, reason) => {
-    const result = deriveMemoryEligibility(scriptFacts({ kind: 'script-analysis', ...payload }), 'desktop')
-    expect(result.eligibility).toBe('none')
-    expect(result.reasons).toContain(reason)
+  it('非法 digest 格式拒绝授予记忆资格', () => {
+    expect(deriveMemoryEligibility(scriptFacts([
+      { ...validBinding, contentDigest: 'not-a-sha256' }
+    ], 'facts-v1'), 'desktop'))
+      .toEqual({ eligibility: 'none', reasons: ['script-binding-incomplete'] })
   })
 })
 

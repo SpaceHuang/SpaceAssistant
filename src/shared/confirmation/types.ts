@@ -13,6 +13,7 @@ import type { AutomationTaskAuthorizationRecord } from '../automationTaskTypes'
 
 // ===== 动作类别 / 风险等级 =====
 export type ActionClass = 'read' | 'write' | 'execute' | 'outbound'
+export type ExecutionVetoFailureClass = 'input' | 'mechanism' | 'environment' | 'integration-violation'
 /** 与 domainTypes.ToolRiskLevel 结构一致（均为 'low' | 'medium' | 'high'）。 */
 export type RiskLevel = 'low' | 'medium' | 'high'
 
@@ -233,6 +234,7 @@ export type FactSignal =
   /** Host-extracted grep arguments included in the security review evidence. */
   | { kind: 'grep-invocation'; path: string; pattern: string; glob?: string; outputMode?: string; ignoreCase?: boolean; includeIgnored?: boolean; multiline?: boolean; context?: number; headLimit?: number; timeoutSeconds?: number }
   | { kind: 'policy-tier'; tier: 'loose' | 'standard' | 'strict' | 'custom' }
+  | { kind: 'execution-isolation'; mode: 'unsandboxed' | 'sandboxed'; network: 'inherit' | 'none'; providerId?: string }
   | { kind: 'outbound-content'; inspectionCoverage: 'complete' | 'partial' | 'unavailable'; evidenceKinds: readonly string[] }
   | { kind: 'network-egress'; domains: string[] }
   /** Network-capable script syntax; policy owns its disposition by lane. */
@@ -250,6 +252,8 @@ export type FactSignal =
   | { kind: 'approval-review-materials'; status: 'complete' | 'incomplete' }
   | { kind: 'script-execution-environment'; status: 'complete'; digest: string }
   | { kind: 'script-execution-settings'; status: 'complete'; digest: string; interpreter: string }
+  | { kind: 'script-source'; language: string; code: string; byteLength: number }
+  | { kind: 'script-oversize-for-auto-review'; byteLength: number; maxBytes: number }
   /**
    * 浏览器动作事实：动作名 + 目标域名（act 时为当前页域名，由执行链路注入 env）+
    * 高危评估结论。dangerous 映射 suspicious 档（§5.1 裁决：问而非拒）。
@@ -478,6 +482,14 @@ export type ApprovalVerdict =
       reason: ApprovalReason
     }
 
+export const SCRIPT_AUTO_REVIEW_MAX_BYTES = 8192
+
+export interface ApprovalScriptSourceClue {
+  readonly language: string
+  readonly code: string
+  readonly byteLength: number
+}
+
 /**
  * 审批调用输入（方案 §12-1 采纳：facts + 结构化线索包），不给全量会话。
  * 由执行链路从 ContentFacts 与工具输入构造。
@@ -505,6 +517,8 @@ export interface ApprovalCluePack {
   scriptApprovalBinding?: { sha256: string; parametersSha256: string; environmentSha256: string; extractorVersion?: string }
   /** Optional, bounded raw script findings for independent review during this invocation. */
   scriptEvidence?: ApprovalScriptEvidence
+  /** Full un-truncated script source (<= 8192 bytes) passed inside untrusted fence for approval agent review. */
+  scriptSource?: ApprovalScriptSourceClue
   /** Provenance of the exact facts reviewed by policy and approval; contains no raw input. */
   factsProvenance?: { factId: string; extractorVersion: string; completeness: 'complete' | 'partial' | 'missing' | 'parse-failed' | 'authentication-missing' | 'capability-description-stale'; factsRevision: number; policyVersion: string }
   /** Untrusted model-provided explanation attached to this invocation. */
@@ -538,6 +552,8 @@ export interface ApprovalInvocation {
   profileId: string
   timeoutMs: number
   deadlineAt?: number
+  /** When true, caller (AgentChannel) owns the authoritative timeout timer. */
+  timeoutControlledByCaller?: boolean
 }
 
 /** 审批执行链结果：ok=false 时 cause 必须可区分（I4 / 审计五问）。 */
@@ -699,7 +715,7 @@ export interface SecurityAuditEvent {
   /** 脱敏后的事实关联 id；路径事实不得把原始路径直接写入该字段。 */
   factId?: string
   pathZone?: PathZone
-  failureClass?: import('../security/executionAuthorizationCheck').ExecutionVetoFailureClass
+  failureClass?: ExecutionVetoFailureClass
   caseId?: string
   toolName?: string
   actionClass?: ActionClass

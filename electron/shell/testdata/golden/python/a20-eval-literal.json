@@ -1,8 +1,0 @@
-{
-  "id": "a20-eval-literal",
-  "group": "legacy-parseable",
-  "patternIds": [
-    "A3"
-  ],
-  "coverage": "complete"
-}
